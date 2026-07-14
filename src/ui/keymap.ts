@@ -28,6 +28,7 @@ export const HELP_GROUPS: HelpGroup[] = [
     hints: [
       { keys: "/", label: "Edit search" },
       { keys: "d", label: "Download (shift+d picks folder)" },
+      { keys: "S", label: "Schedule search (every 15 min)" },
       { keys: "s", label: "Sort results" },
       { keys: "z", label: "Hide dead torrents" },
       { keys: "y", label: "Copy magnet" },
@@ -47,11 +48,26 @@ export const HELP_GROUPS: HelpGroup[] = [
     ],
   },
   {
+    title: "Copying",
+    hints: [
+      { keys: "r", label: "Retry / resume copy" },
+      { keys: "c", label: "Cancel or remove" },
+      { keys: "e", label: "Open completed folder" },
+    ],
+  },
+  {
     title: "Seeding",
     hints: [
       { keys: "p", label: "Pause/resume" },
       { keys: "c", label: "Remove from list" },
       { keys: "e", label: "Open folder" },
+    ],
+  },
+  {
+    title: "Scheduled",
+    hints: [
+      { keys: "r", label: "Run search now" },
+      { keys: "x", label: "Remove schedule" },
     ],
   },
 ];
@@ -88,6 +104,23 @@ export function footerHints(
     const label =
       seedFocus === "seeding" ? "Pause" : seedFocus === "missing" ? "Retry" : "Resume";
     return [{ keys: "p", label }, { keys: "c", label: "Remove" }, FOLDER, SWITCH, ALWAYS];
+  }
+  if (section === "copying") {
+    return [
+      { keys: "r", label: "Retry" },
+      { keys: "c", label: "Cancel" },
+      FOLDER,
+      SWITCH,
+      ALWAYS,
+    ];
+  }
+  if (section === "scheduled") {
+    return [
+      { keys: "r", label: "Run now" },
+      { keys: "x", label: "Remove" },
+      SWITCH,
+      ALWAYS,
+    ];
   }
   if (section === "downloads") {
     if (downloadFocus === "paused") {

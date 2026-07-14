@@ -54,6 +54,7 @@ describe("handleApi", () => {
         getItems: () => [],
         getSeeds: () => [],
       } as unknown as Runtime["queue"],
+      copy: {} as Runtime["copy"],
       downloadDir: dir,
     };
   });

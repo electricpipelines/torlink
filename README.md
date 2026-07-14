@@ -30,7 +30,17 @@ Type what you're looking for and press Enter. Results stream in from every sourc
 
 Active downloads sit up top with their progress, speed, and time left; when one finishes it drops into Recently downloaded just below, so the list stays tidy. Everything's still there when you come back, and anything interrupted picks up where it left off.
 
-Downloads run in the background while you keep searching, so you can queue up as many as you want. They save to your downloads folder, and the Downloads pane keeps tabs on each one; press `o` anytime to change where that is, or grab one result with `shift+d` to send it somewhere else without touching the default. When something finishes it keeps seeding automatically so the next person can find it too, and the Seeding tab lets you pause or stop that anytime.
+Downloads run in the background while you keep searching, so you can queue up as many as you want. They save to your downloads folder, and the Downloads pane keeps tabs on each one; press `o` anytime to change where that is, or grab one result with `shift+d` to send it somewhere else without touching the default.
+
+Seeding is off by default: torlink runs leech-only (peers stay choked, no piece data is ever uploaded) and finished torrents are torn down instead of seeding. Set `"seed": true` in `config.json` to opt back in — the Seeding tab then reappears and finished downloads share back automatically.
+
+### Copying to your media library
+
+When a download finishes, torlink hands it to a copy pipeline that runs `rsync -a --partial` into your completed folder (default `/Volumes/video/plex/`; press `O` to change it, blank to turn it off). The Copying tab shows the queue with live progress, and the source files are deleted from the download folder only after the whole copy exits clean. Interrupted copies — quit, crash, unmounted volume — resume where they left off on the next launch. Requires real rsync ≥ 3.1 (`brew install rsync` on macOS; the bundled openrsync won't do).
+
+### Scheduled searches
+
+Press `S` on a search to schedule it: pick a category and a source, and torlink re-runs the query every 15 minutes until the first fresh result (one you don't already have) starts downloading. The Scheduled tab lists every schedule — `r` runs one now, `x` removes it. Handy for episodes that haven't dropped yet.
 
 <p align="center">
   <img src="preview/downloads.svg" alt="torlink's Downloads pane: live progress on top, recently downloaded below" style="max-width: 832px; width: 100%; height: auto;">
@@ -83,7 +93,7 @@ Before opening a PR, skim [CONTRIBUTING.md](CONTRIBUTING.md); it lays out the ba
 
 ## Privacy
 
-Your files stay on your disk, and nothing routes through a central server; torlink only talks to the torrent network directly. Once a download finishes it keeps seeding by default, sharing it back so the next person can find it just as easily. The network only works because people pass things along, and even a few minutes makes a real difference. If you'd rather not, opt out anytime: open the Seeding tab, press `p` to pause or stop any item, and press it again to pick it back up. Always your call.
+Your files stay on your disk, and nothing routes through a central server; torlink only talks to the torrent network directly. By default torlink is leech-only: it never uploads piece data and finished downloads don't seed. The network only works because people pass things along, so if you can, opt in with `"seed": true` in `config.json` — finished downloads then seed automatically and the Seeding tab lets you pause any of them. Always your call.
 
 ## Star History
 

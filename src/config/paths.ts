@@ -29,3 +29,10 @@ export const torrentsDir = path.join(dataDir, "torrents");
 
 // Where a --daemon headless run writes its log and pidfile.
 export const logsDir = path.join(dataDir, "logs");
+
+// The rsync copy queue (finished downloads on their way to the completed
+// folder), persisted so interrupted copies resume on the next launch.
+export const copiesFile = path.join(dataDir, "copies.json");
+
+// Scheduled searches (query + source polled every 15 minutes until satisfied).
+export const schedulesFile = path.join(dataDir, "schedules.json");

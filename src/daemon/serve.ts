@@ -204,6 +204,7 @@ export async function runServe(options: ServeOptions = {}): Promise<void> {
     const shutdown = (): void => {
       server.close();
       runtime.queue.suspend();
+      runtime.copy.suspend();
       resolve();
     };
     process.on("SIGINT", shutdown);

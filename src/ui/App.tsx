@@ -7,6 +7,12 @@ import { DownloadQueue } from "../download/queue";
 import { loadQueue, loadSeeds } from "../download/persist";
 import { loadHistory } from "../download/history";
 import { reconcileQueue } from "../download/reconcile";
+import { CopyQueue } from "../copy/queue";
+import { loadCopies } from "../copy/persist";
+import type { CopyJob } from "../copy/types";
+import { Scheduler } from "../scheduler/scheduler";
+import { loadSchedules } from "../scheduler/persist";
+import type { Schedule } from "../scheduler/types";
 import { parseInput } from "../sources/magnet";
 import { magnetFromTorrentFile } from "../sources/torrentFile";
 import { readClipboard, writeClipboard } from "../util/clipboard";
@@ -29,7 +35,10 @@ import { Footer } from "./components/Footer";
 import { HelpOverlay } from "./components/HelpOverlay";
 import { Results } from "./components/Results";
 import { Downloads } from "./components/Downloads";
+import { Copying } from "./components/Copying";
 import { Seeding } from "./components/Seeding";
+import { Scheduled } from "./components/Scheduled";
+import { SchedulePrompt, type ScheduleChoice } from "./components/SchedulePrompt";
 import { Spinner } from "./components/Spinner";
 import { TabTitle } from "./components/TabTitle";
 import { Splash } from "./views/Splash";
@@ -39,6 +48,25 @@ import { footerHints } from "./keymap";
 import { COLOR, ICON } from "./theme";
 import { useMouseWheel } from "./hooks/useMouseWheel";
 import type { SourceId } from "../sources/types";
+
+// Point the copy pipeline at the completed folder, and route finished
+// downloads into it — or back to seed-in-place when the folder is cleared.
+function wireCopyPipeline(q: DownloadQueue, cq: CopyQueue, completedDir: string): void {
+  cq.setDest(completedDir);
+  q.setCopyHandoff(
+    completedDir
+      ? (it, roots) =>
+          cq.enqueue({
+            id: it.id,
+            name: it.name,
+            source: it.source,
+            magnet: it.magnet,
+            sizeBytes: it.totalBytes,
+            roots,
+          })
+      : null,
+  );
+}
 
 export function App({
   initialMagnet,
@@ -75,7 +103,11 @@ export function App({
   const cols = size.cols;
 
   const [queue, setQueue] = useState<DownloadQueue | null>(null);
+  const [copy, setCopy] = useState<CopyQueue | null>(null);
+  const [scheduler, setScheduler] = useState<Scheduler | null>(null);
   const [config, setConfigState] = useState<Config | null>(null);
+  // Live download dir for the scheduler's closure (it outlives any one render).
+  const downloadDirRef = useRef<string>("");
   const [view, setView] = useState<View>("splash");
   const [query, setQuery] = useState("");
   const [section, setSection] = useState<Section>("all");
@@ -85,7 +117,10 @@ export function App({
   const [seedFocus, setSeedFocus] = useState<SeedFocus | null>(null);
   const [showHelp, setShowHelp] = useState(false);
   const [editingFolder, setEditingFolder] = useState(false);
+  const [editingCompleted, setEditingCompleted] = useState(false);
   const [editingTrackers, setEditingTrackers] = useState(false);
+  // True while the "schedule this search" picker is open (S on results).
+  const [schedulingSearch, setSchedulingSearch] = useState(false);
   // A result waiting on the "download to" prompt (D); null when the prompt is
   // closed. lastDownloadToDir pre-fills the next prompt so queueing a batch
   // into the same alternate folder only costs one typed path per session.
@@ -107,16 +142,44 @@ export function App({
     void (async () => {
       const cfg = await loadConfig();
       const q = new DownloadQueue();
+      const cq = new CopyQueue();
+      // Everything must be wired before restore(): restored downloads spin up
+      // engine torrents immediately and must already be leech-only / know
+      // where finished files go.
       q.setTrackers(cfg.trackers);
+      q.setSeedEnabled(cfg.seed);
+      wireCopyPipeline(q, cq, cfg.completedDir);
+      cq.on("done", (job: CopyJob) => {
+        q.recordCompleted({
+          id: job.id,
+          name: job.name,
+          source: job.source,
+          magnet: job.magnet,
+          sizeBytes: job.sizeBytes,
+          dir: job.dest,
+        });
+      });
+      cq.restore(await loadCopies());
       q.restore(reconcileQueue(await loadQueue()));
       q.restoreHistory(await loadHistory());
       q.restoreSeeds(await loadSeeds());
+      downloadDirRef.current = cfg.downloadDir;
+      const sch = new Scheduler({
+        queue: q,
+        getDownloadDir: () => downloadDirRef.current,
+      });
+      sch.restore(await loadSchedules());
+      sch.start();
       if (!alive) {
         q.suspend();
+        cq.suspend();
+        sch.suspend();
         return;
       }
       setConfigState(cfg);
       setQueue(q);
+      setCopy(cq);
+      setScheduler(sch);
       const launch = initialMagnet
         ? parseInput(initialMagnet)
         : initialTorrent
@@ -148,20 +211,55 @@ export function App({
     };
   }, [queue]);
 
+  useEffect(() => {
+    if (!copy) return;
+    const onFailed = (job: CopyJob): void =>
+      setNotice(`${ICON.warn} copy failed: ${truncate(cleanText(job.name), 36)}`);
+    copy.on("failed", onFailed);
+    return () => {
+      copy.off("failed", onFailed);
+    };
+  }, [copy]);
+
+  useEffect(() => {
+    if (!scheduler) return;
+    const onSatisfied = (s: Schedule): void =>
+      setNotice(
+        `${ICON.done} scheduled "${truncate(cleanText(s.query), 24)}" found ${truncate(cleanText(s.satisfiedName ?? ""), 32)}`,
+      );
+    scheduler.on("satisfied", onSatisfied);
+    return () => {
+      scheduler.off("satisfied", onSatisfied);
+    };
+  }, [scheduler]);
+
+  // Keep the runtime pieces in sync with config edits: the copy destination /
+  // handoff, the leech-only switch, and the scheduler's download dir.
+  useEffect(() => {
+    if (!config) return;
+    downloadDirRef.current = config.downloadDir;
+    if (queue) queue.setSeedEnabled(config.seed);
+    if (queue && copy) wireCopyPipeline(queue, copy, config.completedDir);
+  }, [queue, copy, config]);
+
   useEffect(
     () => () => {
       queue?.suspend();
+      copy?.suspend();
+      scheduler?.suspend();
     },
-    [queue],
+    [queue, copy, scheduler],
   );
 
   const quitAll = useCallback(() => {
     // Flush all state synchronously up front so nothing is lost to the hard
     // exit; the unmount effect still runs suspend() for the engine teardown.
     queue?.persistSync();
+    copy?.persistSync();
+    scheduler?.persistSync();
     if (onQuit) onQuit();
     else exit();
-  }, [queue, onQuit, exit]);
+  }, [queue, copy, scheduler, onQuit, exit]);
 
   const setConfig = useCallback(
     (c: Config) => {
@@ -175,6 +273,66 @@ export function App({
   const closeFolderPrompt = useCallback(() => {
     setEditingFolder(false);
   }, []);
+
+  const closeCompletedPrompt = useCallback(() => {
+    setEditingCompleted(false);
+  }, []);
+
+  const setCompletedDir = useCallback(
+    (raw: string) => {
+      closeCompletedPrompt();
+      if (!config) return;
+      const dir = normalizeDownloadDir(raw);
+      if (dir === config.completedDir) {
+        setNotice("Completed folder unchanged.");
+        return;
+      }
+      // Blank clears it: finished downloads then stay in the download dir.
+      if (!dir) {
+        setConfig({ ...config, completedDir: "" });
+        setNotice("Copy-on-finish off — downloads stay in the download folder.");
+        return;
+      }
+      void (async () => {
+        // Must already exist: auto-creating /Volumes/... would fabricate a
+        // local folder whenever the media volume isn't mounted.
+        try {
+          const st = await fs.stat(dir);
+          if (!st.isDirectory()) throw new Error("not a directory");
+        } catch {
+          setNotice(`Folder doesn't exist (volume mounted?): ${truncate(dir, 40)}`);
+          return;
+        }
+        setConfig({ ...config, completedDir: dir });
+        setNotice(`Completed folder: ${truncate(dir, 48)}`);
+      })();
+    },
+    [config, setConfig, closeCompletedPrompt],
+  );
+
+  const requestSchedule = useCallback(() => {
+    if (!query.trim()) {
+      setNotice("Search for something first, then press S to schedule it.");
+      return;
+    }
+    setSchedulingSearch(true);
+  }, [query]);
+
+  const closeSchedulePrompt = useCallback(() => {
+    setSchedulingSearch(false);
+  }, []);
+
+  const submitSchedule = useCallback(
+    (choice: ScheduleChoice) => {
+      setSchedulingSearch(false);
+      if (!scheduler) return;
+      scheduler.add({ query: query.trim(), group: choice.group, source: choice.source.id });
+      setNotice(
+        `Scheduled "${truncate(cleanText(query.trim()), 28)}" on ${choice.source.label} — every 15 min`,
+      );
+    },
+    [scheduler, query],
+  );
 
   const closeTrackersPrompt = useCallback(() => {
     setEditingTrackers(false);
@@ -381,18 +539,27 @@ export function App({
   const ruleWidth = Math.max(10, cols - 2);
 
   const store: Store | null = useMemo(() => {
-    if (!queue || !config) return null;
+    if (!queue || !config || !copy || !scheduler) return null;
+    const promptOpen =
+      showHelp ||
+      editingFolder ||
+      editingCompleted ||
+      editingTrackers ||
+      pendingDownload ||
+      schedulingSearch;
     return {
       config,
       setConfig,
       queue,
+      copy,
+      scheduler,
       view,
       setView,
       query,
       submitQuery,
       section,
       setSection,
-      region: showHelp || editingFolder || editingTrackers || pendingDownload ? "help" : region,
+      region: promptOpen ? "help" : region,
       setRegion,
       captureMode,
       setCaptureMode,
@@ -403,6 +570,7 @@ export function App({
       startDownload,
       requestDownloadTo,
       copyMagnet,
+      requestSchedule,
       openDownloadFolder,
       exportTorrent,
       notice,
@@ -416,6 +584,8 @@ export function App({
     };
   }, [
     queue,
+    copy,
+    scheduler,
     config,
     view,
     query,
@@ -424,14 +594,17 @@ export function App({
     region,
     showHelp,
     editingFolder,
+    editingCompleted,
     editingTrackers,
     pendingDownload,
+    schedulingSearch,
     captureMode,
     downloadFocus,
     seedFocus,
     startDownload,
     requestDownloadTo,
     copyMagnet,
+    requestSchedule,
     openDownloadFolder,
     exportTorrent,
     notice,
@@ -450,7 +623,8 @@ export function App({
         quitAll();
         return;
       }
-      if (editingFolder || editingTrackers || pendingDownload) return; // the prompt owns input (its own esc + enter)
+      if (editingFolder || editingCompleted || editingTrackers || pendingDownload || schedulingSearch)
+        return; // the prompt owns input (its own esc + enter)
       if (captureMode === "text") return;
       if (showHelp) {
         setShowHelp(false);
@@ -463,6 +637,11 @@ export function App({
       if (input === "o") {
         setShowHelp(false);
         setEditingFolder(true);
+        return;
+      }
+      if (input === "O") {
+        setShowHelp(false);
+        setEditingCompleted(true);
         return;
       }
       if (input === "t") {
@@ -502,6 +681,14 @@ export function App({
     },
     { isActive: isRawModeSupported && view === "browser" && !!store },
   );
+
+  const promptShown =
+    showHelp ||
+    editingFolder ||
+    editingCompleted ||
+    editingTrackers ||
+    !!pendingDownload ||
+    schedulingSearch;
 
   if (!store) {
     return (
@@ -557,6 +744,18 @@ export function App({
           </Box>
         ) : null}
 
+        {editingCompleted ? (
+          <Box marginTop={1}>
+            <FolderPrompt
+              width={Math.max(24, Math.min(cols - 4, 62))}
+              title="completed folder (rsync copy when done · blank = off)"
+              value={store.config.completedDir}
+              onSubmit={setCompletedDir}
+              onCancel={closeCompletedPrompt}
+            />
+          </Box>
+        ) : null}
+
         {editingTrackers ? (
           <Box marginTop={1}>
             <TrackersPrompt
@@ -564,6 +763,17 @@ export function App({
               value={store.config.trackers}
               onSubmit={setTrackers}
               onCancel={closeTrackersPrompt}
+            />
+          </Box>
+        ) : null}
+
+        {schedulingSearch ? (
+          <Box marginTop={1}>
+            <SchedulePrompt
+              width={Math.max(24, Math.min(cols - 4, 62))}
+              query={query}
+              onSubmit={submitSchedule}
+              onCancel={closeSchedulePrompt}
             />
           </Box>
         ) : null}
@@ -589,15 +799,19 @@ export function App({
         <Box
           height={bodyH}
           marginTop={compact ? 0 : 1}
-          display={showHelp || editingFolder || editingTrackers || pendingDownload ? "none" : "flex"}
+          display={promptShown ? "none" : "flex"}
           overflow="hidden"
         >
           <Sidebar />
           <Box flexGrow={1} flexDirection="column">
             {section === "downloads" ? (
               <Downloads />
+            ) : section === "copying" ? (
+              <Copying />
             ) : section === "seeding" ? (
               <Seeding />
+            ) : section === "scheduled" ? (
+              <Scheduled />
             ) : (
               <Results />
             )}
@@ -605,7 +819,7 @@ export function App({
         </Box>
 
         {showFooter ? (
-          <Box display={showHelp || editingFolder || editingTrackers || pendingDownload ? "none" : "flex"}>
+          <Box display={promptShown ? "none" : "flex"}>
             <Footer hints={footerHints(region, section, downloadFocus, seedFocus)} />
           </Box>
         ) : null}

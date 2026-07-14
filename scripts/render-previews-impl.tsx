@@ -21,6 +21,8 @@ import type { Config } from "../src/config/config";
 import type { DownloadQueue } from "../src/download/queue";
 import type { QueueItem, SeedItem } from "../src/download/types";
 import type { HistoryItem } from "../src/download/history";
+import type { CopyQueue } from "../src/copy/queue";
+import type { Scheduler } from "../src/scheduler/scheduler";
 import type { TorrentResult } from "../src/sources/types";
 
 const COLS = 80;
@@ -78,10 +80,25 @@ function makeStore(
   seeds: SeedItem[] = [],
 ): Store {
   const noop = (): void => {};
+  const fakeCopy = {
+    getJobs: () => [],
+    activeCount: 0,
+    on: () => fakeCopy,
+    off: () => fakeCopy,
+  } as unknown as CopyQueue;
+  const fakeScheduler = {
+    list: () => [],
+    activeCount: 0,
+    on: () => fakeScheduler,
+    off: () => fakeScheduler,
+  } as unknown as Scheduler;
   return {
-    config: { downloadDir: "~/Downloads/torlink" } as Config,
+    config: { downloadDir: "~/Downloads/torlink", seed: true } as Config,
     setConfig: noop,
     queue: fakeQueue(items, history, seeds),
+    copy: fakeCopy,
+    scheduler: fakeScheduler,
+    requestSchedule: noop,
     view: "browser",
     setView: noop,
     query: "",

@@ -55,12 +55,29 @@ export class DownloadQueue extends EventEmitter {
   private strayHits = new Map<string, number>();
   private seedStartedAt = new Map<string, number>();
   private trackers: string[] = [];
+  // When set, a finished download is released from the engine and handed to
+  // the copy pipeline (with its on-disk roots) instead of seeding in place.
+  private copyHandoff: ((it: QueueItem, roots: string[]) => void) | null = null;
+  // When false (config `seed: false`), nothing ever seeds or uploads: peers
+  // stay choked during download, finished torrents are torn down, manual and
+  // restored seeds are refused. seeds.json is left untouched so flipping the
+  // flag back on restores the old seed list.
+  private seedEnabled = true;
 
   // Extra announce URLs appended to every torrent added from now on.
   // Existing running torrents aren't retro-updated — the change takes effect
   // for the next add / resume / re-seed.
   setTrackers(trackers: string[]): void {
     this.trackers = trackers;
+  }
+
+  setSeedEnabled(enabled: boolean): void {
+    this.seedEnabled = enabled;
+    this.engine.setSeedEnabled(enabled);
+  }
+
+  setCopyHandoff(handoff: ((it: QueueItem, roots: string[]) => void) | null): void {
+    this.copyHandoff = handoff;
   }
 
   getItems(): QueueItem[] {
@@ -145,12 +162,15 @@ export class DownloadQueue extends EventEmitter {
         this.changed();
         void this.persist();
       },
-      onDone: () => {
+      onDone: (info) => {
         const it = this.items.get(id);
         if (it) {
-          // Download finished: record it and keep the torrent seeding.
+          // Download finished: record it.
           if (it.totalBytes) it.downloadedBytes = it.totalBytes;
-          this.complete(it);
+          // With a copy pipeline wired up, hand the files to it instead of
+          // seeding in place; otherwise keep the torrent seeding.
+          if (this.copyHandoff) this.handOffToCopy(it, info.roots);
+          else this.complete(it);
           return;
         }
         // A re-seed (restart / manual resume) passed verification: the file is
@@ -190,12 +210,77 @@ export class DownloadQueue extends EventEmitter {
     this.recordHistory(it);
     this.items.delete(it.id);
     // Opt-out seeding: a finished download is already a complete, verified
-    // torrent, so keep it alive and seeding instead of tearing it down.
-    this.beginSeed(it);
+    // torrent, so keep it alive and seeding instead of tearing it down. With
+    // seeding disabled, tear it down instead; the files stay where they are.
+    if (this.seedEnabled) this.beginSeed(it);
+    else this.engine.remove(it.id);
     this.emit("completed", it.name);
     this.changed();
     void this.persist();
     this.maybeStopPoll();
+  }
+
+  // Release the finished torrent (closing its file handles), then pass the
+  // download to the copy pipeline and drop it from the active list. History is
+  // NOT recorded here — the copy queue reports back through recordCompleted()
+  // once the files actually land in the completed folder. If the engine can't
+  // name the on-disk files we surface a failure instead of guessing paths.
+  private handOffToCopy(it: QueueItem, roots: string[]): void {
+    const handoff = this.copyHandoff;
+    if (!handoff) return;
+    it.speed = 0;
+    it.peers = 0;
+    it.eta = undefined;
+
+    void (async () => {
+      await this.engine.release(it.id);
+
+      const cur = this.items.get(it.id);
+      if (!cur) {
+        // Canceled during release: nothing to hand off.
+        this.maybeStopPoll();
+        return;
+      }
+
+      if (roots.length === 0) {
+        // "done" implies a verified file set; locating none means we'd have to
+        // guess a path, which we never do.
+        cur.status = "failed";
+        cur.error = "could not locate downloaded files on disk to copy";
+        this.changed();
+        void this.persist();
+        this.maybeStopPoll();
+        return;
+      }
+
+      handoff(cur, roots);
+      this.items.delete(cur.id);
+      this.changed();
+      void this.persist();
+      this.maybeStopPoll();
+    })();
+  }
+
+  // Called by the copy pipeline when a job lands in the completed folder:
+  // record history at the destination and announce the finish.
+  recordCompleted(rec: {
+    id: string;
+    name: string;
+    source?: SourceId;
+    magnet: string;
+    sizeBytes: number;
+    dir: string;
+  }): void {
+    this.recordHistory({
+      id: rec.id,
+      name: rec.name,
+      source: rec.source,
+      magnet: rec.magnet,
+      dir: rec.dir,
+      totalBytes: rec.sizeBytes,
+    });
+    this.emit("completed", rec.name);
+    this.changed();
   }
 
   // Adopt the just-finished download's live torrent as a seed in place: no
@@ -367,6 +452,7 @@ export class DownloadQueue extends EventEmitter {
   }
 
   startSeeding(h: HistoryItem): void {
+    if (!this.seedEnabled) return;
     if (this.seeds.get(h.id)?.status === "seeding") return;
     if (this.items.has(h.id)) return; // don't seed a file that's downloading
 
@@ -427,6 +513,9 @@ export class DownloadQueue extends EventEmitter {
   }
 
   restoreSeeds(records: SeedRecord[]): void {
+    // Seeding off: leave persisted seed records alone (they come back if the
+    // flag is re-enabled) and never spin any of them up.
+    if (!this.seedEnabled) return;
     for (const r of records) {
       const h = this.history.find((x) => x.id === r.id);
       if (!h) continue;
@@ -488,7 +577,14 @@ export class DownloadQueue extends EventEmitter {
     return this.history;
   }
 
-  private recordHistory(it: QueueItem): void {
+  private recordHistory(it: {
+    id: string;
+    name: string;
+    source?: SourceId;
+    totalBytes: number;
+    magnet: string;
+    dir: string;
+  }): void {
     const rec: HistoryItem = {
       id: it.id,
       name: it.name,
@@ -550,7 +646,9 @@ export class DownloadQueue extends EventEmitter {
   persistSync(): void {
     saveQueueSync(this.getItems());
     saveHistorySync(this.history);
-    saveSeedsSync(this.seedRecords());
+    // With seeding disabled the in-memory seed map is empty by construction;
+    // writing it would wipe seeds.json instead of preserving it.
+    if (this.seedEnabled) saveSeedsSync(this.seedRecords());
   }
 
   suspend(): void {

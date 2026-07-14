@@ -22,6 +22,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "verify:seeding": "tsx scripts/verify-seeding.ts",
+    "verify:noseed": "tsx scripts/verify-noseed.ts",
     "previews": "tsx scripts/render-previews.tsx",
     "postinstall": "node scripts/ensure-webrtc.cjs",
     "prepublishOnly": "npm run build"

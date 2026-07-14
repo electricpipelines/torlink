@@ -31,9 +31,18 @@ declare module "webtorrent" {
     destroy(cb?: (err?: Error) => void): void;
   }
 
+  // The outbound half of a peer connection (bittorrent-protocol Wire); only
+  // what the leech-only hook touches.
+  interface Wire {
+    amChoking: boolean;
+    unchoke(): void;
+  }
+
   interface TorrentOptions {
     path?: string;
     announce?: string[];
+    // Unchoke slots for the rechoke loop; 0 keeps every peer choked.
+    uploads?: number;
   }
 
   interface WebTorrentOptions {
@@ -68,5 +77,5 @@ declare module "webtorrent" {
   }
 
   export default WebTorrent;
-  export type { Torrent, TorrentFile };
+  export type { Torrent, TorrentFile, Wire };
 }

@@ -1,4 +1,5 @@
-import WebTorrent, { type Torrent } from "webtorrent";
+import path from "node:path";
+import WebTorrent, { type Torrent, type Wire } from "webtorrent";
 
 export interface TorrentProgress {
   progress: number;
@@ -22,9 +23,17 @@ export interface TorrentMeta {
   torrentFile?: Uint8Array;
 }
 
+// `roots` are the real top-level on-disk paths webtorrent wrote (the file or
+// folder under the download dir), derived from its own file list — never
+// guessed from the torrent name. Callers that relocate a finished download copy
+// these.
+export interface DoneInfo {
+  roots: string[];
+}
+
 export interface AddHandlers {
   onMetadata?: (meta: TorrentMeta) => void;
-  onDone?: () => void;
+  onDone?: (info: DoneInfo) => void;
   onError?: (message: string) => void;
 }
 
@@ -32,9 +41,41 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+// The distinct top-level entries webtorrent created on disk for this torrent:
+// the first path segment of each file, resolved against the download dir. A
+// single-file torrent yields the file itself; a multi-file torrent yields its
+// container folder. Empty only if webtorrent reports no files (should never
+// happen at "done").
+function onDiskRoots(torrent: Torrent): string[] {
+  const segments = new Set<string>();
+  for (const f of torrent.files) {
+    const first = f.path.split(/[\\/]/)[0];
+    if (first) segments.add(first);
+  }
+  return [...segments].map((s) => path.join(torrent.path, s));
+}
+
+// Leech-only guard: keep every peer choked so no piece data ever leaves.
+// `uploads: 0` stops the periodic rechoke loop from opening slots, but
+// webtorrent still unchokes each peer once, unconditionally, on its first
+// "interested" — blanking wire.unchoke() covers that path too. While a wire
+// stays choked (amChoking), bittorrent-protocol rejects every piece request,
+// and webtorrent never grants BEP6 allowed-fast pieces, so the choke is total.
+function muzzle(torrent: Torrent): void {
+  torrent.on("wire", (wire: Wire) => {
+    wire.unchoke = () => {};
+  });
+}
+
 export class TorrentEngine {
   private client: WebTorrent | null = null;
   private torrents = new Map<string, Torrent>();
+  // When false, every torrent is added leech-only (see muzzle).
+  private seedEnabled = true;
+
+  setSeedEnabled(enabled: boolean): void {
+    this.seedEnabled = enabled;
+  }
 
   private ensureClient(): WebTorrent {
     if (!this.client) {
@@ -73,7 +114,9 @@ export class TorrentEngine {
       } catch {}
     }
 
-    const opts = announce && announce.length > 0 ? { path: dir, announce } : { path: dir };
+    const opts: { path: string; announce?: string[]; uploads?: number } = { path: dir };
+    if (announce && announce.length > 0) opts.announce = announce;
+    if (!this.seedEnabled) opts.uploads = 0;
     let torrent: Torrent;
     try {
       torrent = client.add(source, opts);
@@ -81,6 +124,7 @@ export class TorrentEngine {
       handlers.onError?.(message(e));
       return;
     }
+    if (!this.seedEnabled) muzzle(torrent);
     this.torrents.set(id, torrent);
 
     torrent.on("metadata", () => {
@@ -93,8 +137,8 @@ export class TorrentEngine {
     });
     torrent.on("done", () => {
       // A finished torrent is a complete, verified torrent: keep it alive so it
-      // can seed. The queue owns its lifetime from here (remove/destroy).
-      handlers.onDone?.();
+      // can seed. The queue owns its lifetime from here (remove/destroy/copy).
+      handlers.onDone?.({ roots: onDiskRoots(torrent) });
     });
     torrent.on("error", (err: unknown) => {
       handlers.onError?.(message(err));
@@ -147,6 +191,23 @@ export class TorrentEngine {
         t.destroy();
       } catch {}
     }
+  }
+
+  // Like remove(), but resolves only once webtorrent has finished tearing the
+  // torrent down (its destroy callback), so the file handles are closed before
+  // a caller copies or relocates the files. Resolves immediately if the id is
+  // unknown.
+  release(id: string): Promise<void> {
+    const t = this.torrents.get(id);
+    this.torrents.delete(id);
+    if (!t) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      try {
+        t.destroy(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
   }
 
   destroy(): void {

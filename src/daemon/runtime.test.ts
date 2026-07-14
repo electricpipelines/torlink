@@ -12,6 +12,7 @@ function fakeRuntime(dir: string, has = false): { runtime: Runtime; add: ReturnT
   const add = vi.fn();
   const runtime = {
     queue: { has: () => has, add } as unknown as Runtime["queue"],
+    copy: {} as Runtime["copy"],
     downloadDir: dir,
   };
   return { runtime, add };

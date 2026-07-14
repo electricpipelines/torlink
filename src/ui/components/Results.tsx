@@ -120,6 +120,7 @@ export function Results() {
     startDownload,
     requestDownloadTo,
     copyMagnet,
+    requestSchedule,
     contentWidth,
     listRows,
   } = useStore();
@@ -200,6 +201,10 @@ export function Results() {
     (input, key) => {
       if (input === "/") {
         setMode("search");
+        return;
+      }
+      if (input === "S") {
+        requestSchedule();
         return;
       }
       if (key.upArrow || input === "k") {

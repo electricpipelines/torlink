@@ -13,12 +13,13 @@ const COL_W = HELP_GROUPS.map(
 const ROWS_PER_GROUP = HELP_GROUPS.map((g) => g.hints.length + 1); // title + hints
 
 // Group-index packings, widest first (which is also shortest first, so the
-// width rule below doubles as a height minimizer).
+// width rule below doubles as a height minimizer). Groups: 0 Navigate,
+// 1 Search, 2 Downloads, 3 Copying, 4 Seeding, 5 Scheduled.
 const LAYOUTS: number[][][] = [
-  [[0], [1], [2], [3]], // 4-col
-  [[0], [1, 3], [2]], // 3-col, Seeding under Search
-  [[0, 1], [2, 3]], // 2-col: browse column | transfers column
-  [[0, 1, 2, 3]], // 1-col
+  [[0], [1], [2, 3], [4, 5]], // 4-col
+  [[0], [1, 5], [2, 3, 4]], // 3-col
+  [[0, 1], [2, 3, 4, 5]], // 2-col: browse column | transfers column
+  [[0, 1, 2, 3, 4, 5]], // 1-col
 ];
 
 export const MEASURED = LAYOUTS.map((layout) => {

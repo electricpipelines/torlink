@@ -3,13 +3,17 @@ import type { Config } from "../config/config";
 import type { DownloadQueue } from "../download/queue";
 import type { HistoryItem } from "../download/history";
 import type { QueueItem, SeedItem } from "../download/types";
+import type { CopyQueue } from "../copy/queue";
+import type { CopyJob } from "../copy/types";
+import type { Scheduler } from "../scheduler/scheduler";
+import type { Schedule } from "../scheduler/types";
 import type { SourceGroup, SourceId } from "../sources/types";
 
 export type View = "splash" | "browser";
 
 export type Category = "all" | "games" | "movies" | "tv" | "anime";
 
-export type Section = Category | "downloads" | "seeding";
+export type Section = Category | "downloads" | "copying" | "seeding" | "scheduled";
 
 export const CATEGORIES: { key: Category; label: string; group?: SourceGroup }[] = [
   { key: "all", label: "All" },
@@ -27,10 +31,14 @@ export type DownloadFocus = "downloading" | "paused" | "failed" | "recent";
 
 export type SeedFocus = "seeding" | "paused" | "missing" | "idle";
 
+export type CopyFocus = "queued" | "copying" | "failed" | "done";
+
 export interface Store {
   config: Config;
   setConfig: (c: Config) => void;
   queue: DownloadQueue;
+  copy: CopyQueue;
+  scheduler: Scheduler;
 
   view: View;
   setView: (v: View) => void;
@@ -66,6 +74,10 @@ export interface Store {
     sizeBytes?: number;
   }) => void;
   copyMagnet: (input: { name: string; magnet: string }) => void;
+  // Opens the schedule prompt (S) for the current search query: pick a
+  // category + source, and the query re-runs every 15 minutes until its first
+  // fresh result has been queued for download.
+  requestSchedule: () => void;
   openDownloadFolder: (dir: string) => void;
   // Copies the cached .torrent metadata into the item's download folder and
   // reports the outcome through the notice line.
@@ -130,6 +142,48 @@ export function useQueueHistory(queue: DownloadQueue): HistoryItem[] {
       if (timer) clearTimeout(timer);
     };
   }, [queue]);
+  return items;
+}
+
+export function useCopyJobs(copy: CopyQueue): CopyJob[] {
+  const [jobs, setJobs] = useState<CopyJob[]>(() => copy.getJobs());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onUpdate = (): void => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        setJobs(copy.getJobs());
+      }, 200);
+    };
+    copy.on("update", onUpdate);
+    onUpdate();
+    return () => {
+      copy.off("update", onUpdate);
+      if (timer) clearTimeout(timer);
+    };
+  }, [copy]);
+  return jobs;
+}
+
+export function useSchedules(scheduler: Scheduler): Schedule[] {
+  const [items, setItems] = useState<Schedule[]>(() => scheduler.list());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onUpdate = (): void => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        setItems(scheduler.list());
+      }, 200);
+    };
+    scheduler.on("update", onUpdate);
+    onUpdate();
+    return () => {
+      scheduler.off("update", onUpdate);
+      if (timer) clearTimeout(timer);
+    };
+  }, [scheduler]);
   return items;
 }
 

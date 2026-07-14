@@ -3,19 +3,19 @@ import { MEASURED, pickLayout } from "./helpLayout";
 
 describe("help layout measurement", () => {
   it("derives packing widths and grid heights from HELP_GROUPS", () => {
-    expect(MEASURED.map((m) => m.width)).toEqual([122, 101, 65, 41]);
-    expect(MEASURED.map((m) => m.gridH)).toEqual([8, 12, 16, 30]);
+    expect(MEASURED.map((m) => m.width)).toEqual([124, 103, 67, 41]);
+    expect(MEASURED.map((m) => m.gridH)).toEqual([13, 18, 22, 40]);
   });
 
   it("picks the widest packing that fits inside cols - 2", () => {
     expect(pickLayout(140).layout).toHaveLength(4);
-    expect(pickLayout(124).layout).toHaveLength(4);
-    expect(pickLayout(123).layout).toHaveLength(3);
-    expect(pickLayout(103).layout).toHaveLength(3);
-    expect(pickLayout(102).layout).toHaveLength(2);
+    expect(pickLayout(126).layout).toHaveLength(4);
+    expect(pickLayout(125).layout).toHaveLength(3);
+    expect(pickLayout(105).layout).toHaveLength(3);
+    expect(pickLayout(104).layout).toHaveLength(2);
     expect(pickLayout(80).layout).toHaveLength(2);
-    expect(pickLayout(67).layout).toHaveLength(2);
-    expect(pickLayout(66).layout).toHaveLength(1);
+    expect(pickLayout(69).layout).toHaveLength(2);
+    expect(pickLayout(68).layout).toHaveLength(1);
     expect(pickLayout(60).layout).toHaveLength(1);
     expect(pickLayout(40).layout).toHaveLength(1);
   });

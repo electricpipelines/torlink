@@ -11,26 +11,60 @@ import { DownloadQueue } from "../download/queue";
 import { loadQueue, loadSeeds } from "../download/persist";
 import { loadHistory } from "../download/history";
 import { reconcileQueue } from "../download/reconcile";
+import { CopyQueue } from "../copy/queue";
+import { loadCopies } from "../copy/persist";
+import type { CopyJob } from "../copy/types";
 import { parseInput } from "../sources/magnet";
 import { magnetFromTorrentFile } from "../sources/torrentFile";
 
 export interface Runtime {
   queue: DownloadQueue;
+  copy: CopyQueue;
   downloadDir: string;
 }
 
 // Build a queue and restore persisted state, matching the TUI's boot order
-// (history before seeds — seeds resolve against history). `downloadDir` falls
-// back to the saved config's dir when the caller doesn't override it.
+// (history before seeds — seeds resolve against history; copy jobs before the
+// queue so an interrupted copy resumes before its re-handoff could arrive).
+// The headless runtime honors the same config the TUI does: leech-only unless
+// `seed: true`, and finished downloads rsync-copied to the completed folder.
+// `downloadDir` falls back to the saved config's dir when the caller doesn't
+// override it.
 export async function startRuntime(overrideDir?: string): Promise<Runtime> {
   const cfg = await loadConfig();
   const queue = new DownloadQueue();
+  const copy = new CopyQueue();
   queue.setTrackers(cfg.trackers);
+  queue.setSeedEnabled(cfg.seed);
+  copy.setDest(cfg.completedDir);
+  if (cfg.completedDir) {
+    queue.setCopyHandoff((it, roots) =>
+      copy.enqueue({
+        id: it.id,
+        name: it.name,
+        source: it.source,
+        magnet: it.magnet,
+        sizeBytes: it.totalBytes,
+        roots,
+      }),
+    );
+  }
+  copy.on("done", (job: CopyJob) => {
+    queue.recordCompleted({
+      id: job.id,
+      name: job.name,
+      source: job.source,
+      magnet: job.magnet,
+      sizeBytes: job.sizeBytes,
+      dir: job.dest,
+    });
+  });
+  copy.restore(await loadCopies());
   queue.restore(reconcileQueue(await loadQueue()));
   queue.restoreHistory(await loadHistory());
   queue.restoreSeeds(await loadSeeds());
   const downloadDir = overrideDir && overrideDir.trim() ? overrideDir.trim() : cfg.downloadDir;
-  return { queue, downloadDir };
+  return { queue, copy, downloadDir };
 }
 
 export type AddOutcome = "added" | "duplicate" | "invalid";

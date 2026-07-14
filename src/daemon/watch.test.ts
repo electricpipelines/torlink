@@ -49,6 +49,7 @@ describe("processFile", () => {
     add = vi.fn();
     runtime = {
       queue: { has: () => false, add } as unknown as Runtime["queue"],
+      copy: {} as Runtime["copy"],
       downloadDir,
     };
   });

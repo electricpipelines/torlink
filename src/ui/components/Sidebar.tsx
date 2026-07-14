@@ -1,5 +1,12 @@
 import { Box, Text, useInput } from "ink";
-import { useStore, useQueueItems, CATEGORIES, type Section } from "../store";
+import {
+  useStore,
+  useQueueItems,
+  useCopyJobs,
+  useSchedules,
+  CATEGORIES,
+  type Section,
+} from "../store";
 import { wrapStep } from "../move";
 import { ACCENT_RAMP, COLOR, GUTTER, ICON, RULE } from "../theme";
 
@@ -14,43 +21,64 @@ const FILTERS: NavItem[] = CATEGORIES.map((c) => ({
 }));
 const LIBRARY: NavItem[] = [
   { key: "downloads", label: "Downloads" },
+  { key: "copying", label: "Copying" },
   { key: "seeding", label: "Seeding" },
+  { key: "scheduled", label: "Scheduled" },
 ];
 
-const BADGED = (key: Section): boolean => key === "downloads" || key === "seeding";
-
-const GROUPS: NavItem[][] = [FILTERS, LIBRARY];
-
-const NAV: NavItem[] = GROUPS.flat();
+const BADGED = (key: Section): boolean =>
+  key === "downloads" || key === "copying" || key === "seeding" || key === "scheduled";
 
 const BADGE_W = " (00)".length;
 
+// Sized over every possible item (including Seeding) so the rail never
+// changes width with the seed flag.
 export const RAIL_WIDTH =
-  GUTTER + Math.max(...NAV.map((n) => n.label.length + (BADGED(n.key) ? BADGE_W : 0)));
+  GUTTER +
+  Math.max(
+    ...[...FILTERS, ...LIBRARY].map((n) => n.label.length + (BADGED(n.key) ? BADGE_W : 0)),
+  );
 
 export function Sidebar() {
-  const { section, setSection, region, setRegion, queue } = useStore();
+  const { section, setSection, region, setRegion, queue, copy, scheduler, config } = useStore();
   const focused = region === "sidebar";
-  const idx = Math.max(0, NAV.findIndex((n) => n.key === section));
+  // Leech-only mode has no Seeding section.
+  const library = config.seed ? LIBRARY : LIBRARY.filter((n) => n.key !== "seeding");
+  const groups: NavItem[][] = [FILTERS, library];
+  const nav: NavItem[] = groups.flat();
+  const idx = Math.max(0, nav.findIndex((n) => n.key === section));
   useQueueItems(queue);
+  const copyJobs = useCopyJobs(copy);
+  const schedules = useSchedules(scheduler);
   const active = queue.activeCount;
   const seeding = queue.seedingCount;
+  const copying = copyJobs.filter((j) => j.status === "queued" || j.status === "copying").length;
+  const scheduled = schedules.filter((s) => s.status === "active").length;
 
   useInput(
     (input, key) => {
-      if (key.upArrow || input === "k") setSection(NAV[wrapStep(idx, -1, NAV.length)]!.key);
-      else if (key.downArrow || input === "j") setSection(NAV[wrapStep(idx, 1, NAV.length)]!.key);
+      if (key.upArrow || input === "k") setSection(nav[wrapStep(idx, -1, nav.length)]!.key);
+      else if (key.downArrow || input === "j") setSection(nav[wrapStep(idx, 1, nav.length)]!.key);
       else if (key.return) setRegion("content");
     },
     { isActive: focused },
   );
 
+  const badge = (key: Section): number => {
+    if (key === "downloads") return active;
+    if (key === "copying") return copying;
+    if (key === "seeding") return seeding;
+    if (key === "scheduled") return scheduled;
+    return 0;
+  };
+
   return (
     <Box flexDirection="column" width={RAIL_WIDTH} marginRight={1}>
-      {GROUPS.map((items, gi) => (
+      {groups.map((items, gi) => (
         <Box key={gi} flexDirection="column" marginTop={gi > 0 ? 1 : 0}>
           {items.map((item) => {
             const selected = item.key === section;
+            const n = badge(item.key);
             return (
               <Box key={item.key}>
                 <Box width={GUTTER} flexShrink={0}>
@@ -67,14 +95,11 @@ export function Sidebar() {
                 >
                   {item.label}
                 </Text>
-                {(() => {
-                  const n = item.key === "downloads" ? active : item.key === "seeding" ? seeding : 0;
-                  return n > 0 ? (
-                    <Box flexShrink={0}>
-                      <Text dimColor>{` (${n})`}</Text>
-                    </Box>
-                  ) : null;
-                })()}
+                {n > 0 ? (
+                  <Box flexShrink={0}>
+                    <Text dimColor>{` (${n})`}</Text>
+                  </Box>
+                ) : null}
               </Box>
             );
           })}

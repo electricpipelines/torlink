@@ -98,7 +98,10 @@ export async function runWatch(
   await fs.mkdir(dir, { recursive: true }).catch(() => {});
 
   const runtime = await startRuntime(downloadDir);
-  runtime.queue.on("completed", (name: string) => log(`done, now seeding: ${name}`));
+  runtime.queue.on("completed", (name: string) => log(`done: ${name}`));
+  runtime.copy.on("failed", (job: { name: string; error?: string }) =>
+    log(`copy failed: ${job.name}${job.error ? ` (${job.error})` : ""}`),
+  );
 
   if (options.seedTimeMs && options.seedTimeMs > 0) {
     startSeedReaper(runtime.queue, options.seedTimeMs, { deleteFiles: options.deleteFiles, log });
@@ -122,6 +125,7 @@ export async function runWatch(
     const shutdown = (): void => {
       clearInterval(timer);
       runtime.queue.suspend();
+      runtime.copy.suspend();
       resolve();
     };
     process.on("SIGINT", shutdown);
