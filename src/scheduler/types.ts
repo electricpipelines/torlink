@@ -5,10 +5,11 @@ export type ScheduleStatus = "active" | "satisfied";
 export interface Schedule {
   id: string;
   query: string;
-  // The category tab the schedule was created from ("all" or a group) — kept
-  // for display; the search itself runs against the single chosen source.
+  // The category tab the schedule was created from ("all" or a group).
   group: SourceGroup | "all";
-  source: SourceId;
+  // "any" polls every source in the category and takes the healthiest result
+  // across them (the default); a specific id narrows to that one source.
+  source: SourceId | "any";
   status: ScheduleStatus;
   addedAt: number;
   lastRunAt?: number;

@@ -105,7 +105,10 @@ export function Scheduled() {
         {visible.map((s, i) => {
           const here = start + i === clamped && focused;
           const st = statusCell(s, now);
-          const ss = sourceStyle(s.source);
+          const ss =
+            s.source === "any"
+              ? { tag: s.group === "all" ? "all" : s.group.toLowerCase().slice(0, 3), color: COLOR.good }
+              : sourceStyle(s.source);
           const activeRow = s.status === "active";
           const label =
             s.status === "satisfied" && s.satisfiedName

@@ -326,9 +326,11 @@ export function App({
     (choice: ScheduleChoice) => {
       setSchedulingSearch(false);
       if (!scheduler) return;
-      scheduler.add({ query: query.trim(), group: choice.group, source: choice.source.id });
+      const source = choice.source === "any" ? "any" : choice.source.id;
+      const where = choice.source === "any" ? "any source" : choice.source.label;
+      scheduler.add({ query: query.trim(), group: choice.group, source });
       setNotice(
-        `Scheduled "${truncate(cleanText(query.trim()), 28)}" on ${choice.source.label} — every 15 min`,
+        `Scheduled "${truncate(cleanText(query.trim()), 28)}" on ${where} — every 15 min`,
       );
     },
     [scheduler, query],

@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
-import { getSource } from "../sources/registry";
+import { getSource, SOURCES } from "../sources/registry";
 import type { SearchOptions, SourceGroup, SourceId, TorrentResult } from "../sources/types";
 import type { DownloadQueue } from "../download/queue";
 import { saveSchedules, saveSchedulesSync } from "./persist";
@@ -25,6 +25,24 @@ export function pickCandidate(results: TorrentResult[]): TorrentResult | null {
     if (b.seeders !== a.seeders) return b.seeders - a.seeders;
     return (b.added ?? 0) - (a.added ?? 0);
   })[0]!;
+}
+
+// The sources an "any" schedule polls: every source feeding the category (the
+// same set the category tab searches).
+export function sourcesForGroup(group: SourceGroup | "all"): SourceId[] {
+  if (group === "all") return SOURCES.map((s) => s.id);
+  return SOURCES.filter((s) => s.groups?.includes(group)).map((s) => s.id);
+}
+
+// Cross-source dedupe, same rule the results view uses: one row per infohash,
+// keeping whichever sighting reports the most seeders.
+export function dedupeByHash(list: TorrentResult[]): TorrentResult[] {
+  const byHash = new Map<string, TorrentResult>();
+  for (const r of list) {
+    const existing = byHash.get(r.infoHash);
+    if (!existing || r.seeders > existing.seeders) byHash.set(r.infoHash, r);
+  }
+  return [...byHash.values()];
 }
 
 // Satisfied only by something NEW: a candidate already downloading, seeding,
@@ -82,7 +100,7 @@ export class Scheduler extends EventEmitter {
     return n;
   }
 
-  add(input: { query: string; group: SourceGroup | "all"; source: SourceId }): Schedule {
+  add(input: { query: string; group: SourceGroup | "all"; source: SourceId | "any" }): Schedule {
     const s: Schedule = {
       id: randomUUID(),
       query: input.query,
@@ -150,9 +168,22 @@ export class Scheduler extends EventEmitter {
       const timeout = setTimeout(() => ctrl.abort(), SEARCH_TIMEOUT_MS);
       timeout.unref();
       const search = this.deps.search ?? registrySearch;
+      const sourceIds = s.source === "any" ? sourcesForGroup(s.group) : [s.source];
       let results: TorrentResult[];
       try {
-        results = await search(s.source, s.query, { signal: ctrl.signal });
+        // Sources fail independently (sites go down); a run only errors when
+        // every source it polled failed.
+        const settled = await Promise.allSettled(
+          sourceIds.map((id) => search(id, s.query, { signal: ctrl.signal })),
+        );
+        const ok = settled.filter(
+          (r): r is PromiseFulfilledResult<TorrentResult[]> => r.status === "fulfilled",
+        );
+        if (ok.length === 0 && settled.length > 0) {
+          const first = settled[0] as PromiseRejectedResult;
+          throw first.reason instanceof Error ? first.reason : new Error(String(first.reason));
+        }
+        results = dedupeByHash(ok.flatMap((r) => r.value));
       } finally {
         clearTimeout(timeout);
       }

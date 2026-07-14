@@ -74,6 +74,73 @@ describe("scheduleDue", () => {
   });
 });
 
+describe("Scheduler run (any source)", () => {
+  it("polls every source in the category, dedupes, and takes the healthiest", async () => {
+    const add = vi.fn();
+    const queried: string[] = [];
+    const sch = new Scheduler({
+      queue: fakeQueue({ add }),
+      getDownloadDir: () => "/tmp/torlink-sched-test",
+      search: async (source) => {
+        queried.push(source);
+        if (source === "eztv")
+          return [result({ infoHash: "a".repeat(40), seeders: 10, source: "eztv" })];
+        if (source === "x1337-tv")
+          return [
+            // Same torrent sighted with more seeders + a better one.
+            result({ infoHash: "a".repeat(40), seeders: 20, source: "x1337-tv" }),
+            result({ infoHash: "b".repeat(40), seeders: 99, source: "x1337-tv" }),
+          ];
+        return [];
+      },
+    });
+    const satisfied = new Promise<Schedule>((resolve) => sch.once("satisfied", resolve));
+    sch.add({ query: "show s01e01", group: "TV", source: "any" });
+    const s = await satisfied;
+
+    // Both TV sources were asked; the 99-seeder result won.
+    expect(queried).toContain("eztv");
+    expect(queried).toContain("x1337-tv");
+    expect(s.satisfiedBy).toBe("b".repeat(40));
+    sch.suspend();
+  });
+
+  it("one dead source doesn't fail the run; all dead does", async () => {
+    const sch = new Scheduler({
+      queue: fakeQueue(),
+      getDownloadDir: () => "/tmp/torlink-sched-test",
+      search: async (source) => {
+        if (source === "eztv") throw new Error("HTTP 521");
+        return [result({ infoHash: "c".repeat(40), seeders: 3 })];
+      },
+    });
+    const satisfied = new Promise<Schedule>((resolve) => sch.once("satisfied", resolve));
+    sch.add({ query: "show", group: "TV", source: "any" });
+    const s = await satisfied;
+    expect(s.status).toBe("satisfied");
+    expect(s.lastError).toBeUndefined();
+    sch.suspend();
+
+    const allDead = new Scheduler({
+      queue: fakeQueue(),
+      getDownloadDir: () => "/tmp/torlink-sched-test",
+      search: async () => {
+        throw new Error("HTTP 521");
+      },
+    });
+    const errored = new Promise<void>((resolve) => {
+      allDead.on("update", () => {
+        if (allDead.list()[0]?.lastError) resolve();
+      });
+    });
+    allDead.add({ query: "show", group: "TV", source: "any" });
+    await errored;
+    expect(allDead.list()[0]!.status).toBe("active");
+    expect(allDead.list()[0]!.lastError).toContain("HTTP 521");
+    allDead.suspend();
+  });
+});
+
 describe("Scheduler run", () => {
   it("downloads the first fresh result and becomes satisfied", async () => {
     const add = vi.fn();

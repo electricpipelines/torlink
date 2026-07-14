@@ -11,7 +11,8 @@ import type { Source, SourceGroup } from "../../sources/types";
 
 export interface ScheduleChoice {
   group: SourceGroup | "all";
-  source: Source;
+  // "any" = poll every source in the category (the default choice).
+  source: Source | "any";
 }
 
 interface SchedulePromptProps {
@@ -37,7 +38,9 @@ export function SchedulePrompt({ width, query, onSubmit, onCancel }: SchedulePro
     label: c.label,
   }));
   const sources = group !== null ? sourcesFor(group) : [];
-  const count = group === null ? categories.length : sources.length;
+  // Row 0 of the source step is "Any source" — no torrent-site homework
+  // required; picking one site stays available below it.
+  const count = group === null ? categories.length : sources.length + 1;
   const clamped = Math.min(cursor, Math.max(0, count - 1));
 
   useInput((input, key) => {
@@ -60,7 +63,11 @@ export function SchedulePrompt({ width, query, onSubmit, onCancel }: SchedulePro
         setCursor(0);
         return;
       }
-      const src = sources[clamped];
+      if (clamped === 0) {
+        onSubmit({ group, source: "any" });
+        return;
+      }
+      const src = sources[clamped - 1];
       if (src) onSubmit({ group, source: src });
     }
   });
@@ -93,23 +100,41 @@ export function SchedulePrompt({ width, query, onSubmit, onCancel }: SchedulePro
                   </Box>
                 );
               })
-            : sources.map((s, i) => {
-                const here = i === clamped;
-                const ss = sourceStyle(s.id);
-                return (
-                  <Box key={s.id}>
-                    <Box width={2} flexShrink={0}>
-                      <Text color={COLOR.accent} bold>{here ? ICON.pointer : ""}</Text>
+            : [
+                (() => {
+                  const here = clamped === 0;
+                  return (
+                    <Box key="any">
+                      <Box width={2} flexShrink={0}>
+                        <Text color={COLOR.accent} bold>{here ? ICON.pointer : ""}</Text>
+                      </Box>
+                      <Box width={5} flexShrink={0}>
+                        <Text color={COLOR.good} dimColor={!here}>ALL</Text>
+                      </Box>
+                      <Text bold={here} color={here ? COLOR.accent : undefined} dimColor={!here}>
+                        Any source (best result wins)
+                      </Text>
                     </Box>
-                    <Box width={5} flexShrink={0}>
-                      <Text color={ss.color} dimColor={!here}>{ss.tag}</Text>
+                  );
+                })(),
+                ...sources.map((s, i) => {
+                  const here = i + 1 === clamped;
+                  const ss = sourceStyle(s.id);
+                  return (
+                    <Box key={s.id}>
+                      <Box width={2} flexShrink={0}>
+                        <Text color={COLOR.accent} bold>{here ? ICON.pointer : ""}</Text>
+                      </Box>
+                      <Box width={5} flexShrink={0}>
+                        <Text color={ss.color} dimColor={!here}>{ss.tag}</Text>
+                      </Box>
+                      <Text bold={here} color={here ? COLOR.accent : undefined} dimColor={!here}>
+                        {s.label}
+                      </Text>
                     </Box>
-                    <Text bold={here} color={here ? COLOR.accent : undefined} dimColor={!here}>
-                      {s.label}
-                    </Text>
-                  </Box>
-                );
-              })}
+                  );
+                }),
+              ]}
         </Box>
       </Panel>
       <Box marginTop={1}>
