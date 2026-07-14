@@ -145,9 +145,11 @@ export function footerHints(
   return [
     NAVIGATE,
     // The footer advertises only the default download key; D (download to a
-    // chosen folder) stays bound but lives in the `?` sheet alone.
+    // chosen folder) and y (copy magnet) stay bound but live in the `?` sheet
+    // alone — S earns the slot because shift+s next to s (sort) is otherwise
+    // undiscoverable.
     { keys: "d", label: "Download" },
-    { keys: "y", label: "Copy" },
+    { keys: "S", label: "Schedule" },
     { keys: "s", label: "Sort" },
     { keys: "/", label: "Search" },
     SWITCH,

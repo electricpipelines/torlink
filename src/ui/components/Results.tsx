@@ -248,6 +248,7 @@ export function Results() {
       } else if (input === "d" && detail) openDownload(detail);
       else if (input === "D" && detail) openDownloadTo(detail);
       else if (input === "y" && detail) copyResultMagnet(detail);
+      else if (input === "S") requestSchedule();
     },
     { isActive: focused && mode === "detail" },
   );
