@@ -98,6 +98,7 @@ function makeStore(
     queue: fakeQueue(items, history, seeds),
     copy: fakeCopy,
     scheduler: fakeScheduler,
+    seasons: { list: () => [], on: noop, off: noop } as unknown as Store["seasons"],
     requestSchedule: noop,
     view: "browser",
     setView: noop,

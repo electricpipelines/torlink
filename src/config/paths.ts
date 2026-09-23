@@ -36,3 +36,5 @@ export const copiesFile = path.join(dataDir, "copies.json");
 
 // Scheduled searches (query + source polled every 15 minutes until satisfied).
 export const schedulesFile = path.join(dataDir, "schedules.json");
+
+export const seasonsFile = path.join(dataDir, "seasons.json");

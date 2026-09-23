@@ -29,6 +29,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       { keys: "/", label: "Edit search" },
       { keys: "d", label: "Download (shift+d picks folder)" },
       { keys: "S", label: "Schedule search (every 15 min)" },
+      { keys: "F", label: "Follow season (while open)" },
       { keys: "s", label: "Sort results" },
       { keys: "z", label: "Hide dead torrents" },
       { keys: "y", label: "Copy magnet" },
@@ -64,10 +65,11 @@ export const HELP_GROUPS: HelpGroup[] = [
     ],
   },
   {
-    title: "Scheduled",
+    title: "Scheduled / Seasons",
     hints: [
       { keys: "r", label: "Run search now" },
-      { keys: "x", label: "Remove schedule" },
+      { keys: "x", label: "Remove schedule / season" },
+      { keys: "p", label: "Pause/resume season" },
     ],
   },
 ];
@@ -113,6 +115,10 @@ export function footerHints(
       SWITCH,
       ALWAYS,
     ];
+  }
+  if (section === "seasons") {
+    return [{ keys: "F", label: "Follow" }, { keys: "p", label: "Pause" },
+      { keys: "r", label: "Check" }, { keys: "x", label: "Remove" }, SWITCH, ALWAYS];
   }
   if (section === "scheduled") {
     return [

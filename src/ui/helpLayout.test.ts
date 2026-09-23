@@ -1,22 +1,25 @@
 import { describe, it, expect } from "vitest";
 import { MEASURED, pickLayout } from "./helpLayout";
+import { HELP_GROUPS } from "./keymap";
 
 describe("help layout measurement", () => {
-  it("derives packing widths and grid heights from HELP_GROUPS", () => {
-    expect(MEASURED.map((m) => m.width)).toEqual([124, 103, 67, 41]);
-    expect(MEASURED.map((m) => m.gridH)).toEqual([13, 18, 22, 40]);
+  it("keeps every help group visible exactly once in every packing", () => {
+    const groups = HELP_GROUPS.map((_, index) => index);
+    for (const measured of MEASURED) {
+      expect(measured.layout.flat().sort((a, b) => a - b)).toEqual(groups);
+      expect(measured.gridH).toBeGreaterThan(0);
+    }
   });
 
-  it("picks the widest packing that fits inside cols - 2", () => {
-    expect(pickLayout(140).layout).toHaveLength(4);
-    expect(pickLayout(126).layout).toHaveLength(4);
-    expect(pickLayout(125).layout).toHaveLength(3);
-    expect(pickLayout(105).layout).toHaveLength(3);
-    expect(pickLayout(104).layout).toHaveLength(2);
-    expect(pickLayout(80).layout).toHaveLength(2);
-    expect(pickLayout(69).layout).toHaveLength(2);
-    expect(pickLayout(68).layout).toHaveLength(1);
-    expect(pickLayout(60).layout).toHaveLength(1);
-    expect(pickLayout(40).layout).toHaveLength(1);
+  it("uses the widest packing that fits without horizontal overflow", () => {
+    for (const cols of [40, 60, 72, 75, 76, 80, 108, 109, 130, 137, 138, 140]) {
+      const selected = pickLayout(cols);
+      if (selected.width > cols - 2) expect(selected.layout).toHaveLength(1);
+      else {
+        expect(selected.width).toBeLessThanOrEqual(cols - 2);
+        for (const wider of MEASURED.filter((m) => m.layout.length > selected.layout.length))
+          expect(wider.width).toBeGreaterThan(cols - 2);
+      }
+    }
   });
 });

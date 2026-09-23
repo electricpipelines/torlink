@@ -42,6 +42,16 @@ When a download finishes, torlink hands it to a copy pipeline that runs `rsync -
 
 Press `S` on a search to schedule it: pick a category and a source, and torlink re-runs the query every 15 minutes until the first fresh result (one you don't already have) starts downloading. The Scheduled tab lists every schedule — `r` runs one now, `x` removes it. Handy for episodes that haven't dropped yet.
 
+### Follow a season
+
+Press **`F` (shift+f)** from the browser to follow a season. Enter the show's release title (including its year if present), season number, starting episode, and quality, then confirm the review screen. The **Seasons** tab lists your follows: **`p`** pauses/resumes, **`r`** checks now, and **`x`** removes a follow. Pause/remove stops future searches; downloads already queued stay in Downloads.
+
+While Torlnk is open, it searches **TPB TV every 15 minutes**, queues each matching episode once, and keeps following after a download. It also includes already-released episodes at or above the starting number. Settings and episode records survive restarts, so another release or quality of the same episode is not downloaded again. Failed downloads can be retried in Downloads. The regular download folder and copy-on-completion settings apply.
+
+Matching requires the same show title and season, using single-episode names such as `Example.Show.S02E03.1080p`. Punctuation and capitalization may differ; different titles, season packs, multi-episode bundles, and date-based/absolute anime numbering need manual selection. A selected quality must appear in the release name; “any” accepts any quality without later upgrades. Discovery depends on releases appearing in the source's search results, not an air-date calendar. Source errors pause that follow and show the reason; press `p` to resume after resolving the error. No alternate source is substituted.
+
+Following stops when Torlnk exits or the Mac sleeps and resumes checking when it is running again. State is stored in `seasons.json` alongside the existing queue files. An optional `TORLINK_STATE_DIR` override is documented in [.env.example](.env.example); corrupt or unwritable season state is reported rather than discarded.
+
 <p align="center">
   <img src="preview/downloads.svg" alt="torlink's Downloads pane: live progress on top, recently downloaded below" style="max-width: 832px; width: 100%; height: auto;">
 </p>

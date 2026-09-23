@@ -49,8 +49,10 @@ async function fetchItems(url: string, opts: SearchOptions): Promise<ApibayItem[
     retries: 1,
   });
   if (!res.ok) throw new HttpError(res.status, `Pirate Bay returned ${res.status}`);
-  const json = (await res.json()) as ApibayItem[];
-  return Array.isArray(json) ? json : [];
+  const json: unknown = await res.json();
+  if (!Array.isArray(json) || json.some((item) => !item || typeof item !== "object"))
+    throw new Error("Pirate Bay returned an invalid search response");
+  return json as ApibayItem[];
 }
 
 async function search(

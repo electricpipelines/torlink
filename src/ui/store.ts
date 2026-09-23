@@ -6,6 +6,8 @@ import type { QueueItem, SeedItem } from "../download/types";
 import type { CopyQueue } from "../copy/queue";
 import type { CopyJob } from "../copy/types";
 import type { Scheduler } from "../scheduler/scheduler";
+import type { SeasonFollower } from "../seasons/follower";
+import type { FollowedSeason } from "../seasons/types";
 import type { Schedule } from "../scheduler/types";
 import type { SourceGroup, SourceId } from "../sources/types";
 
@@ -13,7 +15,7 @@ export type View = "splash" | "browser";
 
 export type Category = "all" | "games" | "movies" | "tv" | "anime";
 
-export type Section = Category | "downloads" | "copying" | "seeding" | "scheduled";
+export type Section = Category | "downloads" | "copying" | "seeding" | "scheduled" | "seasons";
 
 export const CATEGORIES: { key: Category; label: string; group?: SourceGroup }[] = [
   { key: "all", label: "All" },
@@ -39,6 +41,7 @@ export interface Store {
   queue: DownloadQueue;
   copy: CopyQueue;
   scheduler: Scheduler;
+  seasons: SeasonFollower;
 
   view: View;
   setView: (v: View) => void;
@@ -208,4 +211,15 @@ export function useSeeds(queue: DownloadQueue): Map<string, SeedItem> {
     };
   }, [queue]);
   return seeds;
+}
+
+export function useSeasons(seasons: SeasonFollower): FollowedSeason[] {
+  const [items, setItems] = useState(() => seasons.list());
+  useEffect(() => {
+    const update = (): void => setItems(seasons.list());
+    seasons.on("update", update);
+    update();
+    return () => { seasons.off("update", update); };
+  }, [seasons]);
+  return items;
 }

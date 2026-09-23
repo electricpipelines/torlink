@@ -6,6 +6,7 @@ export interface TextFieldProps {
   defaultValue?: string;
   placeholder?: string;
   width?: number;
+  maxLength?: number;
   onChange?: (value: string) => void;
   onSubmit?: (value: string) => void;
   onExitDown?: () => void;
@@ -76,6 +77,7 @@ export function TextField({
   defaultValue = "",
   placeholder = "",
   width,
+  maxLength,
   onChange,
   onSubmit,
   onExitDown,
@@ -85,6 +87,7 @@ export function TextField({
   const [cursor, setCursor] = useState(defaultValue.length);
 
   function apply(next: Edit): void {
+    if (maxLength !== undefined && next.value.length > maxLength) return;
     setValue(next.value);
     setCursor(Math.max(0, Math.min(next.value.length, next.cursor)));
     if (next.value !== value) onChange?.(next.value);

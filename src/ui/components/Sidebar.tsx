@@ -4,6 +4,7 @@ import {
   useQueueItems,
   useCopyJobs,
   useSchedules,
+  useSeasons,
   CATEGORIES,
   type Section,
 } from "../store";
@@ -24,10 +25,11 @@ const LIBRARY: NavItem[] = [
   { key: "copying", label: "Copying" },
   { key: "seeding", label: "Seeding" },
   { key: "scheduled", label: "Scheduled" },
+  { key: "seasons", label: "Seasons" },
 ];
 
 const BADGED = (key: Section): boolean =>
-  key === "downloads" || key === "copying" || key === "seeding" || key === "scheduled";
+  key === "downloads" || key === "copying" || key === "seeding" || key === "scheduled" || key === "seasons";
 
 const BADGE_W = " (00)".length;
 
@@ -40,7 +42,7 @@ export const RAIL_WIDTH =
   );
 
 export function Sidebar() {
-  const { section, setSection, region, setRegion, queue, copy, scheduler, config } = useStore();
+  const { section, setSection, region, setRegion, queue, copy, scheduler, seasons, config } = useStore();
   const focused = region === "sidebar";
   // Leech-only mode has no Seeding section.
   const library = config.seed ? LIBRARY : LIBRARY.filter((n) => n.key !== "seeding");
@@ -50,6 +52,7 @@ export function Sidebar() {
   useQueueItems(queue);
   const copyJobs = useCopyJobs(copy);
   const schedules = useSchedules(scheduler);
+  const followed = useSeasons(seasons);
   const active = queue.activeCount;
   const seeding = queue.seedingCount;
   const copying = copyJobs.filter((j) => j.status === "queued" || j.status === "copying").length;
@@ -69,6 +72,7 @@ export function Sidebar() {
     if (key === "copying") return copying;
     if (key === "seeding") return seeding;
     if (key === "scheduled") return scheduled;
+    if (key === "seasons") return followed.filter((s) => s.status === "active").length;
     return 0;
   };
 

@@ -10,6 +10,10 @@ import { reconcileQueue } from "../download/reconcile";
 import { CopyQueue } from "../copy/queue";
 import { loadCopies } from "../copy/persist";
 import type { CopyJob } from "../copy/types";
+import { createSeasonFollower, type SeasonFollower } from "../seasons/follower";
+import { SeasonPrompt } from "./components/SeasonPrompt";
+import { SeasonBoundary } from "./components/SeasonBoundary";
+import { Seasons } from "./components/Seasons";
 import { Scheduler } from "../scheduler/scheduler";
 import { loadSchedules } from "../scheduler/persist";
 import type { Schedule } from "../scheduler/types";
@@ -104,6 +108,9 @@ export function App({
 
   const [queue, setQueue] = useState<DownloadQueue | null>(null);
   const [copy, setCopy] = useState<CopyQueue | null>(null);
+  const [seasons, setSeasons] = useState<SeasonFollower | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [followingSeason, setFollowingSeason] = useState(false);
   const [scheduler, setScheduler] = useState<Scheduler | null>(null);
   const [config, setConfigState] = useState<Config | null>(null);
   // Live download dir for the scheduler's closure (it outlives any one render).
@@ -139,10 +146,12 @@ export function App({
     if (booting.current) return;
     booting.current = true;
     let alive = true;
+    let cleanupBootstrap: (() => void) | undefined;
     void (async () => {
       const cfg = await loadConfig();
       const q = new DownloadQueue();
       const cq = new CopyQueue();
+      const followers = createSeasonFollower(q, cq, () => downloadDirRef.current);
       // Everything must be wired before restore(): restored downloads spin up
       // engine torrents immediately and must already be leech-only / know
       // where finished files go.
@@ -169,17 +178,21 @@ export function App({
         getDownloadDir: () => downloadDirRef.current,
       });
       sch.restore(await loadSchedules());
+      cleanupBootstrap = () => { followers.suspend(); sch.suspend(); q.suspend(); cq.suspend(); };
+      followers.start();
       sch.start();
       if (!alive) {
         q.suspend();
         cq.suspend();
         sch.suspend();
+        followers.suspend();
         return;
       }
       setConfigState(cfg);
       setQueue(q);
       setCopy(cq);
       setScheduler(sch);
+      setSeasons(followers);
       const launch = initialMagnet
         ? parseInput(initialMagnet)
         : initialTorrent
@@ -195,7 +208,10 @@ export function App({
         setSection("downloads");
         setRegion("content");
       }
-    })();
+    })().catch((error: unknown) => {
+      cleanupBootstrap?.();
+      setBootError(error instanceof Error ? error.message : String(error));
+    });
     return () => {
       alive = false;
     };
@@ -247,19 +263,21 @@ export function App({
       queue?.suspend();
       copy?.suspend();
       scheduler?.suspend();
+      seasons?.suspend();
     },
-    [queue, copy, scheduler],
+    [queue, copy, scheduler, seasons],
   );
 
   const quitAll = useCallback(() => {
     // Flush all state synchronously up front so nothing is lost to the hard
     // exit; the unmount effect still runs suspend() for the engine teardown.
+    seasons?.suspend();
     queue?.persistSync();
     copy?.persistSync();
     scheduler?.persistSync();
     if (onQuit) onQuit();
     else exit();
-  }, [queue, copy, scheduler, onQuit, exit]);
+  }, [queue, copy, scheduler, seasons, onQuit, exit]);
 
   const setConfig = useCallback(
     (c: Config) => {
@@ -541,20 +559,21 @@ export function App({
   const ruleWidth = Math.max(10, cols - 2);
 
   const store: Store | null = useMemo(() => {
-    if (!queue || !config || !copy || !scheduler) return null;
+    if (!queue || !config || !copy || !scheduler || !seasons) return null;
     const promptOpen =
       showHelp ||
       editingFolder ||
       editingCompleted ||
       editingTrackers ||
       pendingDownload ||
-      schedulingSearch;
+      schedulingSearch || followingSeason;
     return {
       config,
       setConfig,
       queue,
       copy,
       scheduler,
+      seasons,
       view,
       setView,
       query,
@@ -588,6 +607,7 @@ export function App({
     queue,
     copy,
     scheduler,
+    seasons,
     config,
     view,
     query,
@@ -600,6 +620,7 @@ export function App({
     editingTrackers,
     pendingDownload,
     schedulingSearch,
+    followingSeason,
     captureMode,
     downloadFocus,
     seedFocus,
@@ -625,7 +646,7 @@ export function App({
         quitAll();
         return;
       }
-      if (editingFolder || editingCompleted || editingTrackers || pendingDownload || schedulingSearch)
+      if (editingFolder || editingCompleted || editingTrackers || pendingDownload || schedulingSearch || followingSeason)
         return; // the prompt owns input (its own esc + enter)
       if (captureMode === "text") return;
       if (showHelp) {
@@ -634,6 +655,10 @@ export function App({
       }
       if (input === "?") {
         setShowHelp(true);
+        return;
+      }
+      if (input === "F") {
+        setFollowingSeason(true);
         return;
       }
       if (input === "o") {
@@ -690,7 +715,11 @@ export function App({
     editingCompleted ||
     editingTrackers ||
     !!pendingDownload ||
-    schedulingSearch;
+    schedulingSearch || followingSeason;
+
+  if (bootError) {
+    return <Text color={COLOR.warn}>Torlnk startup failed: {cleanText(bootError)}. Fix the state file and restart.</Text>;
+  }
 
   if (!store) {
     return (
@@ -769,6 +798,20 @@ export function App({
           </Box>
         ) : null}
 
+        {followingSeason ? (
+          <SeasonBoundary>
+            <SeasonPrompt width={Math.max(24, Math.min(cols - 4, 78))} query={query}
+              onCancel={() => setFollowingSeason(false)}
+              onSubmit={(input) => {
+                store.seasons.add(input);
+                setFollowingSeason(false);
+                setSection("seasons");
+                setRegion("content");
+                setNotice(`Following ${input.show} season ${input.season}`);
+              }} />
+          </SeasonBoundary>
+        ) : null}
+
         {schedulingSearch ? (
           <Box marginTop={1}>
             <SchedulePrompt
@@ -812,6 +855,8 @@ export function App({
               <Copying />
             ) : section === "seeding" ? (
               <Seeding />
+            ) : section === "seasons" ? (
+              <SeasonBoundary><Seasons /></SeasonBoundary>
             ) : section === "scheduled" ? (
               <Scheduled />
             ) : (
