@@ -17,6 +17,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       { keys: "↑↓←→ / hjkl", label: "Navigate panes and lists" },
       { keys: "↵", label: "Open" },
       { keys: "tab", label: "Switch pane" },
+      { keys: "1/2/3", label: "Search / Downloads / Copying" },
       { keys: "esc", label: "Back" },
       { keys: "o", label: "Default download folder" },
       { keys: "t", label: "Extra trackers" },
@@ -26,7 +27,7 @@ export const HELP_GROUPS: HelpGroup[] = [
   {
     title: "Search",
     hints: [
-      { keys: "/", label: "Edit search" },
+      { keys: "/", label: "Search (works from any tab)" },
       { keys: "d", label: "Download (shift+d picks folder)" },
       { keys: "S", label: "Schedule search (every 15 min)" },
       { keys: "F", label: "Follow season (while open)" },
@@ -83,6 +84,11 @@ const ALWAYS: Hint = { keys: "?", label: "Keys" };
 
 const SWITCH: Hint = { keys: "tab", label: "Switch" };
 
+// Advertised on every library row so the global tab jumps are discoverable
+// from the bottom of the screen; the results row is the one exception — it's
+// already at the 80-col budget and is the tab the jumps land on.
+const TABS: Hint = { keys: "1-3", label: "Tabs" };
+
 const FOLDER: Hint = { keys: "e", label: "Folder" };
 
 const TORRENT: Hint = { keys: "s", label: "Export" };
@@ -97,6 +103,7 @@ export function footerHints(
     return [
       NAVIGATE,
       { keys: "↵", label: "Open" },
+      TABS,
       SWITCH,
       ALWAYS,
       { keys: "q", label: "Quit" },
@@ -105,13 +112,14 @@ export function footerHints(
   if (section === "seeding") {
     const label =
       seedFocus === "seeding" ? "Pause" : seedFocus === "missing" ? "Retry" : "Resume";
-    return [{ keys: "p", label }, { keys: "c", label: "Remove" }, FOLDER, SWITCH, ALWAYS];
+    return [{ keys: "p", label }, { keys: "c", label: "Remove" }, FOLDER, TABS, SWITCH, ALWAYS];
   }
   if (section === "copying") {
     return [
       { keys: "r", label: "Retry" },
       { keys: "c", label: "Cancel" },
       FOLDER,
+      TABS,
       SWITCH,
       ALWAYS,
     ];
@@ -124,29 +132,32 @@ export function footerHints(
     return [
       { keys: "r", label: "Run now" },
       { keys: "x", label: "Remove" },
+      TABS,
       SWITCH,
       ALWAYS,
     ];
   }
   if (section === "downloads") {
     if (downloadFocus === "paused") {
-      return [{ keys: "p", label: "Resume" }, { keys: "c", label: "Cancel" }, FOLDER, TORRENT, SWITCH, ALWAYS];
+      return [{ keys: "p", label: "Resume" }, { keys: "c", label: "Cancel" }, FOLDER, TORRENT, TABS, SWITCH, ALWAYS];
     }
     if (downloadFocus === "failed") {
-      return [{ keys: "f", label: "Retry" }, { keys: "c", label: "Remove" }, FOLDER, TORRENT, SWITCH, ALWAYS];
+      return [{ keys: "f", label: "Retry" }, { keys: "c", label: "Remove" }, FOLDER, TORRENT, TABS, SWITCH, ALWAYS];
     }
     if (downloadFocus === "recent") {
+      // x (clear recent) moved to the `?` sheet alone: with the tab-jump hint
+      // on the row, all seven hints would blow the 80-col budget.
       return [
         { keys: "d", label: "Redownload" },
         { keys: "c", label: "Remove" },
-        { keys: "x", label: "Clear" },
         FOLDER,
         TORRENT,
+        TABS,
         SWITCH,
         ALWAYS,
       ];
     }
-    return [{ keys: "p", label: "Pause" }, { keys: "c", label: "Cancel" }, FOLDER, TORRENT, SWITCH, ALWAYS];
+    return [{ keys: "p", label: "Pause" }, { keys: "c", label: "Cancel" }, FOLDER, TORRENT, TABS, SWITCH, ALWAYS];
   }
   return [
     NAVIGATE,

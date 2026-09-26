@@ -20,6 +20,25 @@ export class HttpError extends Error {
   }
 }
 
+// The request never produced a response (DNS, connect, TLS, reset). Node's
+// fetch reports all of these as a bare "fetch failed"; the useful part is on
+// `cause`, so fold it into the message.
+export class NetworkError extends Error {
+  constructor(url: string, error: unknown) {
+    super(`Could not reach ${new URL(url).host}: ${describeNetworkError(error)}`, { cause: error });
+    this.name = "NetworkError";
+  }
+}
+
+function describeNetworkError(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const cause = error.cause as { message?: unknown; code?: unknown } | undefined;
+  const detail = cause && typeof cause === "object"
+    ? (typeof cause.message === "string" && cause.message) || (typeof cause.code === "string" && cause.code)
+    : undefined;
+  return detail ? `${error.message} (${detail})` : error.message;
+}
+
 export const RETRY_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 
 const DEFAULT_RETRIES = 5;
@@ -108,7 +127,7 @@ export async function fetchResilient(
         await sleepImpl(backoffDelay(attempt, baseMs, capMs), signal ?? undefined);
         continue;
       }
-      throw e;
+      throw new NetworkError(url, e);
     }
 
     if (!RETRY_STATUS.has(res.status)) return res;

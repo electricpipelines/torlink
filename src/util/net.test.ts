@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseRetryAfter, backoffDelay, fetchResilient, HttpError } from "./net";
+import { parseRetryAfter, backoffDelay, fetchResilient, HttpError, NetworkError } from "./net";
 
 function fakeRes(status: number, headers: Record<string, string> = {}): Response {
   return {
@@ -103,5 +103,22 @@ describe("fetchResilient", () => {
       }),
     ).rejects.toBeInstanceOf(HttpError);
     expect(Date.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe("NetworkError", () => {
+  it("names the host and the underlying cause instead of a bare 'fetch failed'", async () => {
+    const failure = new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND apibay.org"), { code: "ENOTFOUND" }) });
+    const error = await fetchResilient("https://apibay.org/q.php?q=x", {
+      retries: 1, sleepImpl: async () => {}, fetchImpl: async () => { throw failure; },
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NetworkError);
+    expect((error as Error).message).toBe("Could not reach apibay.org: fetch failed (getaddrinfo ENOTFOUND apibay.org)");
+    expect((error as Error).cause).toBe(failure);
+  });
+
+  it("uses the cause's code when it has no message", () => {
+    const failure = new TypeError("fetch failed", { cause: Object.assign(new AggregateError([], ""), { code: "ECONNREFUSED" }) });
+    expect(new NetworkError("https://apibay.org/", failure).message).toBe("Could not reach apibay.org: fetch failed (ECONNREFUSED)");
   });
 });

@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 'use strict';
 
+const { configurePackagedRuntime } = require('./runtime-mode.cjs');
+
+configurePackagedRuntime(process.env);
+
 var major = parseInt(process.versions.node.split('.')[0], 10);
 if (major < 22) {
   process.stderr.write(

@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { describe, it, expect, afterEach } from "vitest";
-import { loadConfig, defaultCompletedDir } from "./config";
+import { loadConfig, defaultCompletedDir, DEFAULT_SEASON_WAIT_HOURS } from "./config";
 import { configFile } from "./paths";
 
 async function writeConfig(data: unknown): Promise<void> {
@@ -43,5 +43,24 @@ describe("loadConfig seed/completedDir defaults", () => {
     await writeConfig({ completedDir: "/Volumes/media/tv" });
     const cfg = await loadConfig();
     expect(cfg.completedDir).toBe("/Volumes/media/tv");
+  });
+});
+
+describe("loadConfig seasonWaitHours", () => {
+  it("defaults when the key is missing", async () => {
+    await writeConfig({ downloadDir: "/dl" });
+    expect((await loadConfig()).seasonWaitHours).toBe(DEFAULT_SEASON_WAIT_HOURS);
+  });
+
+  it("honors a custom wait, including 0", async () => {
+    await writeConfig({ seasonWaitHours: 0 });
+    expect((await loadConfig()).seasonWaitHours).toBe(0);
+    await writeConfig({ seasonWaitHours: 12.5 });
+    expect((await loadConfig()).seasonWaitHours).toBe(12.5);
+  });
+
+  it.each([["6"], [-1], [169], [null]])("rejects %j instead of silently using the default", async (value) => {
+    await writeConfig({ seasonWaitHours: value });
+    await expect(loadConfig()).rejects.toThrow("seasonWaitHours");
   });
 });

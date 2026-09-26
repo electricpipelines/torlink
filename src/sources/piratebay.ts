@@ -4,8 +4,10 @@ import type { SearchOptions, Source, SourceId, TorrentResult } from "./types";
 
 const API = "https://apibay.org";
 
-const MOVIE_CATS = new Set([201, 202, 207, 209]);
-const TV_CATS = new Set([205, 208]);
+// TPB files 4K releases under their own categories: 211 UHD/4k movies and
+// 212 UHD/4k TV shows. Without them no 2160p release ever reaches a search.
+const MOVIE_CATS = new Set([201, 202, 207, 209, 211]);
+const TV_CATS = new Set([205, 208, 212]);
 
 const TOP_MOVIES = `${API}/precompiled/data_top100_207.json`;
 const TOP_TV = `${API}/precompiled/data_top100_208.json`;

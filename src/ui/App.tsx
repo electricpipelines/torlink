@@ -23,8 +23,10 @@ import { readClipboard, writeClipboard } from "../util/clipboard";
 import { openFolder } from "../util/openFolder";
 import { cleanText, formatBytes, truncate } from "../util/format";
 import {
+  CATEGORIES,
   StoreContext,
   type CaptureMode,
+  type Category,
   type DownloadFocus,
   type Region,
   type Section,
@@ -44,6 +46,7 @@ import { Seeding } from "./components/Seeding";
 import { Scheduled } from "./components/Scheduled";
 import { SchedulePrompt, type ScheduleChoice } from "./components/SchedulePrompt";
 import { Spinner } from "./components/Spinner";
+import { JuicyNotice } from "./components/JuicyNotice";
 import { TabTitle } from "./components/TabTitle";
 import { Splash } from "./views/Splash";
 import { FolderPrompt } from "./components/FolderPrompt";
@@ -139,8 +142,28 @@ export function App({
     sizeBytes?: number;
   } | null>(null);
   const [lastDownloadToDir, setLastDownloadToDir] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  // juice: render through JuicyNotice (sparkle burst + color pulse) instead of
+  // the plain green line — used when a download is added without a tab switch.
+  const [notice, setNoticeState] = useState<{ text: string; juice?: boolean } | null>(
+    null,
+  );
+  // Pending "open the search editor" flag set by the global `/` shortcut.
+  const [searchFocus, setSearchFocus] = useState(false);
+  // Which search category `1` / `/` returns to after visiting a library tab.
+  const lastCategory = useRef<Category>("all");
   const booting = useRef(false);
+
+  const setNotice = useCallback((s: string | null) => {
+    setNoticeState(s ? { text: s } : null);
+  }, []);
+
+  const clearSearchFocus = useCallback(() => {
+    setSearchFocus(false);
+  }, []);
+
+  useEffect(() => {
+    if (CATEGORIES.some((c) => c.key === section)) lastCategory.current = section as Category;
+  }, [section]);
 
   useEffect(() => {
     if (booting.current) return;
@@ -151,7 +174,7 @@ export function App({
       const cfg = await loadConfig();
       const q = new DownloadQueue();
       const cq = new CopyQueue();
-      const followers = createSeasonFollower(q, cq, () => downloadDirRef.current);
+      const followers = createSeasonFollower(q, cq, () => downloadDirRef.current, cfg.seasonWaitHours);
       // Everything must be wired before restore(): restored downloads spin up
       // engine torrents immediately and must already be leech-only / know
       // where finished files go.
@@ -404,15 +427,25 @@ export function App({
       magnet: string;
       source?: SourceId;
       sizeBytes?: number;
-    }) => {
+    },
+    opts?: { stay?: boolean }) => {
       if (!config || !queue) return;
       void fs.mkdir(config.downloadDir, { recursive: true }).catch(() => {});
       queue.add(input, config.downloadDir);
+      if (opts?.stay) {
+        // No tab switch: the user keeps browsing results, so the notice does
+        // the work of confirming the add — with juice, so it lands.
+        setNoticeState({
+          text: `Added: ${truncate(cleanText(input.name), 40)}`,
+          juice: true,
+        });
+        return;
+      }
       setNotice(`Added: ${truncate(cleanText(input.name), 40)}`);
       setSection("downloads");
       setRegion("content");
     },
-    [config, queue],
+    [config, queue, setNotice],
   );
 
   const requestDownloadTo = useCallback(
@@ -594,8 +627,10 @@ export function App({
       requestSchedule,
       openDownloadFolder,
       exportTorrent,
-      notice,
+      notice: notice?.text ?? null,
       setNotice,
+      searchFocus,
+      clearSearchFocus,
       quitAll,
       listRows,
       compact,
@@ -631,6 +666,9 @@ export function App({
     openDownloadFolder,
     exportTorrent,
     notice,
+    setNotice,
+    searchFocus,
+    clearSearchFocus,
     listRows,
     compact,
     contentWidth,
@@ -678,6 +716,26 @@ export function App({
       }
       if (input === "m") {
         void pasteFromClipboard();
+        return;
+      }
+      // Global tab jumps: 1 search, 2 downloads, 3 copying. `/` is the
+      // universal search key — jump to the search tab (if needed) and open the
+      // query editor. Results' own `/` handler still runs when it's focused;
+      // both converge on the same editing state.
+      if (input === "1" || input === "/") {
+        if (!CATEGORIES.some((c) => c.key === section)) setSection(lastCategory.current);
+        setRegion("content");
+        if (input === "/") setSearchFocus(true);
+        return;
+      }
+      if (input === "2") {
+        setSection("downloads");
+        setRegion("content");
+        return;
+      }
+      if (input === "3") {
+        setSection("copying");
+        setRegion("content");
         return;
       }
       if (key.tab) {
@@ -750,9 +808,13 @@ export function App({
           </Box>
           {notice ? (
             <Box flexShrink={1} minWidth={0} marginLeft={2}>
-              <Text color={COLOR.good} wrap="truncate-end">
-                {notice}
-              </Text>
+              {notice.juice ? (
+                <JuicyNotice text={notice.text} />
+              ) : (
+                <Text color={COLOR.good} wrap="truncate-end">
+                  {notice.text}
+                </Text>
+              )}
             </Box>
           ) : null}
         </Box>

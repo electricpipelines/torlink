@@ -79,3 +79,16 @@ declare module "webtorrent" {
   export default WebTorrent;
   export type { Torrent, TorrentFile, Wire };
 }
+
+declare module "webtorrent/lib/torrent.js" {
+  class TorrentInternal {
+    _queue: unknown[];
+    _peersLength: number;
+    _numConns: number;
+    _numPending: number;
+    readonly _numQueued: number;
+    _onWireWithMetadata(wire: unknown): void;
+  }
+
+  export default TorrentInternal;
+}

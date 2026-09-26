@@ -15,7 +15,7 @@ export function SeasonPrompt({ width, query, onSubmit, onCancel }: {
   const [qualityIndex, setQualityIndex] = useState(0);
   const [error, setError] = useState("");
   const quality = QUALITIES[qualityIndex]!;
-  const labels = ["show title (include year if used in releases)", "season (1–99)", "starting episode (1–999)", "quality", "review"];
+  const labels = ["show title (year optional: without it, releases with or without a year match)", "season (1–99)", "starting episode (1–999)", "quality", "review"];
   const values = [show, season, episode];
 
   function submitText(value: string): void {
@@ -60,7 +60,7 @@ export function SeasonPrompt({ width, query, onSubmit, onCancel }: {
         </Text>) : <>
           <Text>{show} · season {season} · from episode {episode}</Text>
           <Text>Quality: {quality} · Source: TPB TV</Text>
-          <Text>Checks every 15 minutes while Torlnk is open.</Text>
+          <Text>Checks every 15 minutes while Torlnk is open; picks the most-seeded release after a wait.</Text>
           <Text>Existing episodes from this starting number are included.</Text>
         </>}
       <Text dimColor>Matches single episodes named Show S01E01; no season packs.</Text>

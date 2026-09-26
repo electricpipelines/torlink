@@ -60,13 +60,18 @@ export interface Store {
   seedFocus: SeedFocus | null;
   setSeedFocus: (f: SeedFocus | null) => void;
 
-  startDownload: (input: {
-    id: string;
-    name: string;
-    magnet: string;
-    source?: SourceId;
-    sizeBytes?: number;
-  }) => void;
+  // stay: add the download but keep the current tab (used by d on the results
+  // list, which fires the juiced notice instead of jumping to Downloads).
+  startDownload: (
+    input: {
+      id: string;
+      name: string;
+      magnet: string;
+      source?: SourceId;
+      sizeBytes?: number;
+    },
+    opts?: { stay?: boolean },
+  ) => void;
   // Opens the "download to" prompt (D) so this one download can land in a
   // folder other than the configured default.
   requestDownloadTo: (input: {
@@ -88,6 +93,12 @@ export interface Store {
 
   notice: string | null;
   setNotice: (s: string | null) => void;
+
+  // Set by the global `/` shortcut: Results opens its search editor when it
+  // sees this and clears it. A pending flag (not a counter) so it survives the
+  // section switch that mounts Results.
+  searchFocus: boolean;
+  clearSearchFocus: () => void;
 
   quitAll: () => void;
 

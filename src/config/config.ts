@@ -14,6 +14,21 @@ export interface Config {
   // the Seeding section disappears from the UI. Off by default; set
   // `"seed": true` in config.json to opt in.
   seed: boolean;
+  // Followed seasons wait this many hours after an episode's first release
+  // was uploaded before picking one, so seeders have time to settle on the
+  // best release. 0 picks as soon as a matching release appears.
+  seasonWaitHours: number;
+}
+
+export const DEFAULT_SEASON_WAIT_HOURS = 6;
+
+// A missing key takes the default like every other key; a present but
+// malformed one is a typo and must not silently become the default.
+function parseSeasonWaitHours(value: unknown): number {
+  if (value === undefined) return DEFAULT_SEASON_WAIT_HOURS;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 168)
+    throw new Error(`${configFile}: "seasonWaitHours" must be a number of hours from 0 to 168.`);
+  return value;
 }
 
 export const defaultCompletedDir = "/Volumes/video/plex/";
@@ -23,6 +38,7 @@ export const defaultConfig: Config = {
   trackers: [],
   completedDir: defaultCompletedDir,
   seed: false,
+  seasonWaitHours: DEFAULT_SEASON_WAIT_HOURS,
 };
 
 export async function loadConfig(): Promise<Config> {
@@ -32,9 +48,11 @@ export async function loadConfig(): Promise<Config> {
   } catch {
     return { ...defaultConfig, trackers: [] };
   }
+  let parsed: Partial<Config>;
+  let cfg: Omit<Config, "seasonWaitHours">;
   try {
-    const parsed = JSON.parse(raw) as Partial<Config>;
-    const cfg: Config = {
+    parsed = JSON.parse(raw) as Partial<Config>;
+    cfg = {
       downloadDir:
         typeof parsed.downloadDir === "string" && parsed.downloadDir
           ? parsed.downloadDir
@@ -48,10 +66,10 @@ export async function loadConfig(): Promise<Config> {
         typeof parsed.completedDir === "string" ? parsed.completedDir : defaultCompletedDir,
       seed: typeof parsed.seed === "boolean" ? parsed.seed : false,
     };
-    return cfg;
   } catch {
     return { ...defaultConfig, trackers: [] };
   }
+  return { ...cfg, seasonWaitHours: parseSeasonWaitHours(parsed.seasonWaitHours) };
 }
 
 const write = serializeWrites();

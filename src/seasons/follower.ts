@@ -4,6 +4,7 @@ import { promises as fs } from "node:fs";
 import type { CopyQueue } from "../copy/queue";
 import type { DownloadQueue } from "../download/queue";
 import { tpbTv } from "../sources/piratebay";
+import { HttpError, NetworkError, RETRY_STATUS } from "../util/net";
 import type { SearchOptions, TorrentResult } from "../sources/types";
 import { SeasonStorage } from "./persist";
 import { matchEpisode, normalizeShow, validateSeasonInput, type FollowedSeason, type SeasonInput } from "./types";
@@ -17,16 +18,34 @@ export interface FollowerDeps {
   getCopyJobs: () => { id: string; name: string }[];
   storage: Pick<SeasonStorage, "load" | "save">;
   search: (query: string, opts: SearchOptions) => Promise<TorrentResult[]>;
+  // How long after an episode's first matching upload to wait before picking
+  // the most-seeded release. The first release of an episode is rarely the
+  // one the swarm ends up preferring.
+  waitMs: number;
 }
 
-export function createSeasonFollower(queue: DownloadQueue, copy: CopyQueue, getDownloadDir: () => string): SeasonFollower {
-  return new SeasonFollower({ queue, getDownloadDir, getCopyJobs: () => copy.getJobs(), storage: new SeasonStorage(), search: tpbTv.search });
+// An episode with matching releases that is still inside the wait window.
+export interface WaitingEpisode {
+  episode: number;
+  pickAt: number;
+}
+
+export function createSeasonFollower(queue: DownloadQueue, copy: CopyQueue, getDownloadDir: () => string, waitHours: number): SeasonFollower {
+  return new SeasonFollower({ queue, getDownloadDir, getCopyJobs: () => copy.getJobs(), storage: new SeasonStorage(),
+    search: tpbTv.search, waitMs: waitHours * 60 * 60 * 1000 });
+}
+
+// The source was unreachable or overloaded. The next scheduled check is the
+// retry; anything else (bad data, storage) pauses the follow.
+function isTransient(error: unknown, timedOut: boolean): boolean {
+  return timedOut || error instanceof NetworkError || (error instanceof HttpError && RETRY_STATUS.has(error.status));
 }
 
 export class SeasonFollower extends EventEmitter {
   private items: FollowedSeason[];
   private timer: ReturnType<typeof setInterval> | undefined;
   private running = new Map<string, AbortController>();
+  private waiting = new Map<string, WaitingEpisode[]>();
   private stopped = false;
   fatalError: string | undefined;
 
@@ -36,6 +55,12 @@ export class SeasonFollower extends EventEmitter {
   }
 
   isChecking(id: string): boolean { return this.running.has(id); }
+
+  get waitMs(): number { return this.deps.waitMs; }
+
+  // From the latest check only; not persisted, since the wait is measured
+  // from upload times the source reports on every search.
+  waitingFor(id: string): WaitingEpisode[] { return this.waiting.get(id) ?? []; }
 
   list(): FollowedSeason[] { return structuredClone(this.items); }
 
@@ -67,12 +92,14 @@ export class SeasonFollower extends EventEmitter {
 
   remove(id: string): void {
     this.running.get(id)?.abort();
+    this.waiting.delete(id);
     this.commit(this.list().filter((s) => s.id !== id));
   }
 
   togglePause(id: string): void {
     if (this.fatalError) throw new Error(this.fatalError);
     this.running.get(id)?.abort();
+    this.waiting.delete(id);
     this.change(id, (s) => {
       s.status = s.status === "active" ? "paused" : "active";
       delete s.lastError;
@@ -163,7 +190,7 @@ export class SeasonFollower extends EventEmitter {
       const searches = Promise.all(queries.map((query) => this.deps.search(query, { signal: ctrl.signal })));
       const results = (await Promise.race([searches, deadline, aborted])).flat();
       if (!current()) return;
-      const candidates = new Map<number, TorrentResult>();
+      const candidates = new Map<number, { best: TorrentResult; firstUploadMs: number }>();
       for (const result of results) {
         const episode = matchEpisode(result.name, item);
         if (episode === null) continue;
@@ -171,27 +198,42 @@ export class SeasonFollower extends EventEmitter {
             !result.magnet.startsWith("magnet:?") || result.magnet.length > 16000 ||
             new URL(result.magnet).searchParams.get("xt") !== `urn:btih:${result.infoHash}` ||
             result.source !== "tpb-tv" || !Number.isFinite(result.sizeBytes) || result.sizeBytes < 0 ||
-            !Number.isFinite(result.seeders) || result.name.length > 2000)
+            !Number.isFinite(result.seeders) || result.name.length > 2000 ||
+            typeof result.added !== "number" || !Number.isFinite(result.added) || result.added <= 0)
           throw new Error("Source returned an invalid episode torrent.");
         const previous = candidates.get(episode);
-        if (!previous || result.seeders > previous.seeders) candidates.set(episode, result);
+        const firstUploadMs = result.added * 1000;
+        if (!previous) candidates.set(episode, { best: result, firstUploadMs });
+        else {
+          if (result.seeders > previous.best.seeders) previous.best = result;
+          previous.firstUploadMs = Math.min(previous.firstUploadMs, firstUploadMs);
+        }
       }
-      for (const [episode, candidate] of [...candidates].sort(([a], [b]) => a - b)) {
+      const now = Date.now();
+      const waiting: WaitingEpisode[] = [];
+      for (const [episode, { best: candidate, firstUploadMs }] of [...candidates].sort(([a], [b]) => a - b)) {
         if (!current()) return;
         if (this.items.find((s) => s.id === id)!.episodes.some((e) => e.episode === episode)) continue;
         const known = this.known().some((k) => k.id === candidate.infoHash || matchEpisode(k.name, item, false) === episode);
+        // Already downloaded by hand: record it now, nothing to choose.
+        if (!known && now - firstUploadMs < this.deps.waitMs) {
+          waiting.push({ episode, pickAt: firstUploadMs + this.deps.waitMs });
+          continue;
+        }
         this.change(id, (s) => { s.episodes.push({ episode, id: candidate.infoHash,
           name: candidate.name, magnet: candidate.magnet, sizeBytes: candidate.sizeBytes,
           state: known ? "queued" : "pending" }); });
         enqueuePending();
       }
+      if (current()) this.waiting.set(id, waiting);
     } catch (error) {
       // Cancellation from pause/remove/quit is intentional. A timeout still
       // reports an error; transport or storage failures never switch sources.
       if ((ctrl.signal.aborted && !timedOut) || this.stopped || !this.items.some((s) => s.id === id && s.status === "active")) return;
       const message = error instanceof Error ? error.message : String(error);
+      const transient = isTransient(error, timedOut);
       try {
-        this.change(id, (s) => { s.status = "paused"; s.lastError = message; });
+        this.change(id, (s) => { if (!transient) s.status = "paused"; s.lastError = message; });
       } catch (storageError) {
         this.fatalError = `Season monitoring stopped: ${String(storageError)}`;
         this.suspend();

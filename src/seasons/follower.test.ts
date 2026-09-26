@@ -6,25 +6,32 @@ import { SeasonFollower, SEASON_INTERVAL_MS, type FollowerDeps } from "./followe
 import { SeasonStorage } from "./persist";
 import { matchEpisode, validateSeasonInput, type SeasonInput } from "./types";
 import type { TorrentResult } from "../sources/types";
+import { HttpError, NetworkError } from "../util/net";
 
 const input: SeasonInput = { show: "Example Show", season: 2, startingEpisode: 3, quality: "1080p" };
 const temporary: string[] = [];
 const followers: SeasonFollower[] = [];
 afterEach(() => { followers.splice(0).forEach((f) => f.suspend()); temporary.splice(0).forEach((p) => rmSync(p, { recursive: true, force: true })); vi.useRealTimers(); });
 
-function torrent(episode: number, id = episode, seeders = 10): TorrentResult {
+const HOUR = 60 * 60 * 1000;
+
+// added: upload time in unix seconds, as the source reports it. Defaults to
+// long ago, so only the wait-window tests see a fresh release.
+function torrent(episode: number, id = episode, seeders = 10, added = 1_600_000_000): TorrentResult {
   const hash = id.toString(16).padStart(40, "0");
   return { infoHash: hash, name: `Example.Show.S02E${String(episode).padStart(2, "0")}.1080p.WEB`,
-    magnet: `magnet:?xt=urn:btih:${hash}`, sizeBytes: 100, seeders, leechers: 0, source: "tpb-tv" };
+    magnet: `magnet:?xt=urn:btih:${hash}`, sizeBytes: 100, seeders, leechers: 0, source: "tpb-tv", added };
 }
 
-function setup(search: FollowerDeps["search"] = async () => []) {
+const uploadedAgo = (ms: number): number => Math.floor((Date.now() - ms) / 1000);
+
+function setup(search: FollowerDeps["search"] = async () => [], waitMs = 0) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "torlink-seasons-")); temporary.push(dir);
   const storage = new SeasonStorage(path.join(dir, "seasons.json"));
   const known: { id: string; name: string }[] = [];
   const add = vi.fn((entry: { id: string; name: string }) => { known.push(entry); });
   const queue = { getItems: () => known, getSeeds: () => [], getHistory: () => [], add } as unknown as FollowerDeps["queue"];
-  const deps = { storage, queue, getDownloadDir: () => dir, getCopyJobs: () => [], search };
+  const deps = { storage, queue, getDownloadDir: () => dir, getCopyJobs: () => [], search, waitMs };
   const follower = new SeasonFollower(deps); followers.push(follower);
   return { follower, deps, storage, add, known, dir };
 }
@@ -37,6 +44,15 @@ async function idle(follower: SeasonFollower) {
 describe("episode matching and validation", () => {
   it.each(["Example.Show.S02E03.1080p.WEB", "Example Show - s2e3 1080p"])('matches %s', (name) => {
     expect(matchEpisode(name, input)).toBe(3);
+  });
+  it.each(["Example Show 2024 S02E03 1080p", "Example.Show.2024.S02E03.1080p"])("ignores a release year the title leaves out: %s", (name) => {
+    expect(matchEpisode(name, input)).toBe(3);
+  });
+  it("requires a year the title includes", () => {
+    const dated = { ...input, show: "Example Show 2024" };
+    expect(matchEpisode("Example Show 2024 S02E03 1080p", dated)).toBe(3);
+    expect(matchEpisode("Example Show 2026 S02E03 1080p", dated)).toBeNull();
+    expect(matchEpisode("Example Show S02E03 1080p", dated)).toBeNull();
   });
   it.each(["Other Show S02E03 1080p", "Example Show US S02E03 1080p", "Example Show S01E03 1080p",
     "Example Show S02E02 1080p", "Example Show S02E03 720p", "Example Show S02 Complete 1080p",
@@ -105,6 +121,20 @@ describe("season following", () => {
     restarted.togglePause(id); await idle(restarted);
     expect(add).toHaveBeenCalledTimes(1);
   });
+  it.each([
+    ["unreachable", new NetworkError("https://apibay.org/q.php", new TypeError("fetch failed", { cause: new Error("getaddrinfo ENOTFOUND apibay.org") }))],
+    ["overloaded", new HttpError(503, "Pirate Bay returned 503")],
+  ])("stays active and retries on the next check when the source is %s", async (_label, error) => {
+    let fail = true;
+    const { follower, add } = setup(async () => { if (fail) throw error; return [torrent(3)]; });
+    const id = follower.add(input); await idle(follower);
+    expect(follower.list()[0]).toMatchObject({ status: "active", lastError: error.message });
+    expect(add).not.toHaveBeenCalled();
+    fail = false;
+    await follower.runNow(id);
+    expect(follower.list()[0]?.lastError).toBeUndefined();
+    expect(add).toHaveBeenCalledTimes(1);
+  });
   it("pauses and exposes source failures without another source or empty-result substitution", async () => {
     const { follower, add } = setup(async () => { throw new Error("HTTP 503"); });
     follower.add(input); await idle(follower);
@@ -124,7 +154,7 @@ describe("season following", () => {
     const id = follower.add(input);
     await vi.waitFor(() => expect(search).toHaveBeenCalled());
     await vi.advanceTimersByTimeAsync(45_000);
-    expect(follower.list()[0]).toMatchObject({ status: "paused", lastError: "Season search timed out after 45 seconds." });
+    expect(follower.list()[0]).toMatchObject({ status: "active", lastError: "Season search timed out after 45 seconds." });
     expect(follower.isChecking(id)).toBe(false);
     expect(add).not.toHaveBeenCalled();
   });
@@ -159,6 +189,43 @@ describe("season following", () => {
     restarted.togglePause(id); await idle(restarted);
     expect(storage.load()[0]?.episodes[0]?.state).toBe("queued");
     expect(add).toHaveBeenCalledTimes(2);
+  });
+  it("waits after an episode's first upload, then picks the most-seeded release", async () => {
+    const firstUpload = uploadedAgo(HOUR);
+    let results = [torrent(3, 30, 5, firstUpload)];
+    const { follower, add } = setup(async () => results, 6 * HOUR);
+    const id = follower.add(input); await idle(follower);
+    expect(add).not.toHaveBeenCalled();
+    expect(follower.waitingFor(id)).toEqual([{ episode: 3, pickAt: firstUpload * 1000 + 6 * HOUR }]);
+    // A later, better-seeded release does not restart the clock.
+    results = [torrent(3, 30, 40, firstUpload), torrent(3, 31, 900, uploadedAgo(0))];
+    await follower.runNow(id);
+    expect(add).not.toHaveBeenCalled();
+    expect(follower.waitingFor(id)[0]?.pickAt).toBe(firstUpload * 1000 + 6 * HOUR);
+    results = [torrent(3, 30, 40, uploadedAgo(7 * HOUR)), torrent(3, 31, 900, uploadedAgo(5 * HOUR))];
+    await follower.runNow(id);
+    expect(add.mock.calls.map(([r]) => r.id)).toEqual([torrent(3, 31).infoHash]);
+    expect(follower.waitingFor(id)).toEqual([]);
+  });
+  it("picks already-released episodes immediately and waits only on new ones", async () => {
+    const { follower, add } = setup(async () => [torrent(3, 3, 10, uploadedAgo(30 * HOUR)), torrent(4, 4, 10, uploadedAgo(HOUR))], 6 * HOUR);
+    const id = follower.add(input); await idle(follower);
+    expect(add.mock.calls.map(([r]) => r.id)).toEqual([torrent(3).infoHash]);
+    expect(follower.waitingFor(id).map((w) => w.episode)).toEqual([4]);
+  });
+  it("records an episode already downloaded by hand without waiting", async () => {
+    const { follower, known, add } = setup(async () => [torrent(3, 3, 10, uploadedAgo(HOUR))], 6 * HOUR);
+    known.push({ id: torrent(3, 999).infoHash, name: "Example Show S02E03 720p" });
+    const id = follower.add(input); await idle(follower);
+    expect(add).not.toHaveBeenCalled();
+    expect(follower.list()[0]?.episodes.map((e) => [e.episode, e.state])).toEqual([[3, "queued"]]);
+    expect(follower.waitingFor(id)).toEqual([]);
+  });
+  it("rejects a release without an upload time", async () => {
+    const { follower, add } = setup(async () => [{ ...torrent(3), added: undefined }]);
+    follower.add(input); await idle(follower);
+    expect(follower.list()[0]).toMatchObject({ status: "paused", lastError: "Source returned an invalid episode torrent." });
+    expect(add).not.toHaveBeenCalled();
   });
   it("uses the fifteen-minute timer and stops it on suspend", async () => {
     const search = vi.fn(async () => []);

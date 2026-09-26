@@ -43,11 +43,20 @@ export function validateSeasonInput(value: SeasonInput): void {
   if (!QUALITIES.includes(value.quality)) throw new Error("Choose any, 720p, 1080p, or 2160p.");
 }
 
+// Release groups disagree on whether a show's year belongs in the name
+// ("Lanterns 2026 S01E05" vs "Lanterns S01E06"). A followed title without a
+// year accepts either; a year the user typed must match exactly.
+function titleMatches(releaseTitle: string, show: string): boolean {
+  const release = normalizeShow(releaseTitle);
+  const wanted = normalizeShow(show);
+  return release === wanted || release.replace(/ (?:19|20)\d\d$/, "") === wanted;
+}
+
 // Require a single, unambiguous SxxExx release. Packs and multi-episode
 // releases need manual selection; guessing here can download the wrong files.
 export function matchEpisode(name: string, input: SeasonInput, checkQuality = true): number | null {
   const match = /^(.*?)(?<![a-z0-9])S(\d{1,2})E(\d{1,3})(?![a-z0-9])/i.exec(name);
-  if (!match || normalizeShow(match[1]!) !== normalizeShow(input.show) ||
+  if (!match || !titleMatches(match[1]!, input.show) ||
       Number(match[2]) !== input.season) return null;
   const tail = name.slice(match[0].length);
   if (/^[ ._-]*(?:E\d|S\d|\d{1,3}(?![a-z0-9])|to\b|&|\+)/i.test(tail) ||

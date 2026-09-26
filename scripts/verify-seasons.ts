@@ -30,10 +30,10 @@ async function main(): Promise<void> {
     });
     torrents.push({ name: names[i]!, infoHash: torrent.infoHash, source: "tpb-tv" as const,
       magnet: `magnet:?xt=urn:btih:${torrent.infoHash}&x.pe=127.0.0.1:${seed.torrentPort}`,
-      sizeBytes: payloads[i]!.length, seeders: 1, leechers: 0 });
+      sizeBytes: payloads[i]!.length, seeders: 1, leechers: 0, added: Math.floor(Date.now() / 1000) });
   }
   const deps = { queue, storage, getDownloadDir: () => downloadDir, getCopyJobs: () => [],
-    search: async () => torrents.slice(0, released) };
+    search: async () => torrents.slice(0, released), waitMs: 0 };
   let follower = new SeasonFollower(deps);
   const waitForHistory = async (count: number): Promise<void> => {
     const deadline = Date.now() + 20_000;

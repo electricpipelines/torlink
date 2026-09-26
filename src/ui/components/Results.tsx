@@ -121,6 +121,8 @@ export function Results() {
     requestDownloadTo,
     copyMagnet,
     requestSchedule,
+    searchFocus,
+    clearSearchFocus,
     contentWidth,
     listRows,
   } = useStore();
@@ -164,6 +166,16 @@ export function Results() {
     if (!focused) setMode("list");
   }, [focused]);
 
+  // The global `/` shortcut lands here: open the query editor once focus has
+  // arrived (possibly right after a section switch mounted this component).
+  useEffect(() => {
+    if (searchFocus && focused) {
+      setMode("search");
+      setDetail(null);
+      clearSearchFocus();
+    }
+  }, [searchFocus, focused, clearSearchFocus]);
+
   const clamped = Math.min(cursor, Math.max(0, results.length - 1));
 
   const searchH = 3;
@@ -171,14 +183,19 @@ export function Results() {
   const listHeight = Math.max(3, panelOuter - 4);
   const pageJump = Math.max(1, listHeight - 1);
 
+  // stay: keep the results list in front — the juiced notice confirms the add
+  // without bouncing the user to the Downloads tab.
   const openDownload = (r: TorrentResult): void =>
-    startDownload({
-      id: r.infoHash,
-      name: r.name,
-      magnet: r.magnet,
-      source: r.source,
-      sizeBytes: r.sizeBytes,
-    });
+    startDownload(
+      {
+        id: r.infoHash,
+        name: r.name,
+        magnet: r.magnet,
+        source: r.source,
+        sizeBytes: r.sizeBytes,
+      },
+      { stay: true },
+    );
 
   const openDownloadTo = (r: TorrentResult): void =>
     requestDownloadTo({
