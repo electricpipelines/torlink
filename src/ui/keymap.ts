@@ -1,4 +1,4 @@
-import type { DownloadFocus, Region, Section, SeedFocus } from "./store";
+import type { DownloadFocus, Region, ResultFocus, Section, SeedFocus } from "./store";
 
 export interface Hint {
   keys: string;
@@ -28,12 +28,15 @@ export const HELP_GROUPS: HelpGroup[] = [
     title: "Search",
     hints: [
       { keys: "/", label: "Search (works from any tab)" },
+      { keys: "f", label: "Filter list" },
       { keys: "d", label: "Download (shift+d picks folder)" },
       { keys: "S", label: "Schedule search (every 15 min)" },
       { keys: "F", label: "Follow season (while open)" },
       { keys: "s", label: "Sort results" },
       { keys: "z", label: "Hide dead torrents" },
       { keys: "y", label: "Copy magnet" },
+      { keys: "↵", label: "Open details" },
+      { keys: "e", label: "Export as .torrent" },
       { keys: "m", label: "Paste magnet" },
     ],
   },
@@ -41,12 +44,11 @@ export const HELP_GROUPS: HelpGroup[] = [
     title: "Downloads",
     hints: [
       { keys: "p", label: "Pause/resume" },
-      { keys: "c", label: "Cancel or remove" },
+      { keys: "c", label: "Cancel or remove (shift+c: all)" },
       { keys: "f", label: "Retry failed" },
       { keys: "d", label: "Download again" },
       { keys: "e", label: "Open folder" },
       { keys: "s", label: "Export torrent file" },
-      { keys: "x", label: "Clear recent" },
     ],
   },
   {
@@ -61,7 +63,7 @@ export const HELP_GROUPS: HelpGroup[] = [
     title: "Seeding",
     hints: [
       { keys: "p", label: "Pause/resume" },
-      { keys: "c", label: "Remove from list" },
+      { keys: "c", label: "Remove (shift+c: all)" },
       { keys: "e", label: "Open folder" },
     ],
   },
@@ -93,11 +95,14 @@ const FOLDER: Hint = { keys: "e", label: "Folder" };
 
 const TORRENT: Hint = { keys: "s", label: "Export" };
 
+const EXPORT: Hint = { keys: "e", label: "Export" };
+
 export function footerHints(
   region: Region,
   section: Section,
   downloadFocus?: DownloadFocus | null,
   seedFocus?: SeedFocus | null,
+  resultFocus?: ResultFocus | null,
 ): Hint[] {
   if (region === "sidebar") {
     return [
@@ -112,7 +117,7 @@ export function footerHints(
   if (section === "seeding") {
     const label =
       seedFocus === "seeding" ? "Pause" : seedFocus === "missing" ? "Retry" : "Resume";
-    return [{ keys: "p", label }, { keys: "c", label: "Remove" }, FOLDER, TABS, SWITCH, ALWAYS];
+    return [{ keys: "p", label }, { keys: "c", label: "Remove from list" }, FOLDER, TABS, SWITCH, ALWAYS];
   }
   if (section === "copying") {
     return [
@@ -145,13 +150,13 @@ export function footerHints(
       return [{ keys: "f", label: "Retry" }, { keys: "c", label: "Remove" }, FOLDER, TORRENT, TABS, SWITCH, ALWAYS];
     }
     if (downloadFocus === "recent") {
-      // x (clear recent) moved to the `?` sheet alone: with the tab-jump hint
-      // on the row, all seven hints would blow the 80-col budget.
+      // Removal is list bookkeeping, never file deletion, and the label says
+      // so. Clear-all (shift+c) and s (export .torrent) stay `?`-only: with the
+      // longer label and the tab-jump hint, the row would pass 80 cols.
       return [
         { keys: "d", label: "Redownload" },
-        { keys: "c", label: "Remove" },
+        { keys: "c", label: "Remove from list" },
         FOLDER,
-        TORRENT,
         TABS,
         SWITCH,
         ALWAYS,
@@ -167,8 +172,9 @@ export function footerHints(
     // undiscoverable.
     { keys: "d", label: "Download" },
     { keys: "S", label: "Schedule" },
-    { keys: "s", label: "Sort" },
+    resultFocus === "detail" ? EXPORT : { keys: "s", label: "Sort" },
     { keys: "/", label: "Search" },
+    { keys: "f", label: "Filter" },
     SWITCH,
     ALWAYS,
   ];

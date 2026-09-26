@@ -23,13 +23,14 @@ const PAUSED = "#7c7785";
 
 function statusColor(status: QueueItem["status"]): string {
   if (status === "failed") return COLOR.bad;
-  if (status === "paused") return PAUSED;
+  if (status === "paused" || status === "queued") return PAUSED;
   return COLOR.accent;
 }
 
 function statusIcon(status: QueueItem["status"]): string {
   if (status === "failed") return ICON.error;
   if (status === "paused") return ICON.pause;
+  if (status === "queued") return ICON.pending;
   return ICON.down;
 }
 
@@ -40,6 +41,7 @@ function rightStats(it: QueueItem): string {
     return `${it.progress}%  ${speed}  ${ICON.peer}${it.peers}${eta}`;
   }
   if (it.status === "paused") return `paused  ${it.progress}%`;
+  if (it.status === "queued") return `queued  ${it.progress}%`;
   return truncate(it.error || "failed", 28);
 }
 
@@ -69,7 +71,6 @@ export function Downloads() {
       if (key.upArrow || input === "k") setCursor(wrapStep(clamped, -1, total));
       else if (key.downArrow || input === "j") setCursor(wrapStep(clamped, 1, total));
       else if (input === "f") queue.retryFailed();
-      else if (input === "x") queue.clearHistory();
       else if (input === "e") {
         const dir = inActive ? active[clamped]?.dir : recent[recentCursor]?.dir;
         if (dir) openDownloadFolder(dir);
@@ -93,6 +94,9 @@ export function Downloads() {
             sizeBytes: h.sizeBytes,
           });
         else if (input === "c") queue.removeHistory(h.id);
+        // Clear-all lives here, not at the top of the chain, so it can only
+        // fire while the cursor is actually on the recent list.
+        else if (input === "C") queue.clearHistory();
       }
     },
     { isActive: focused && total > 0 },
@@ -184,11 +188,18 @@ export function Downloads() {
                 </Text>
               </Box>
               <Box width={10} flexShrink={0} marginLeft={1} justifyContent="flex-end">
-                <Text dimColor>{it.totalBytes > 0 ? formatBytes(it.totalBytes) : "-"}</Text>
+                <Text
+                  dimColor={!here}
+                  bold={here}
+                >{it.totalBytes > 0 ? formatBytes(it.totalBytes) : "-"}
+                </Text>
               </Box>
               <Box width={4} flexShrink={0} marginLeft={1} justifyContent="flex-end">
-                <Text color={it.source ? ss.color : undefined} dimColor={!it.source || !here}>
-                  {it.source ? ss.tag : "mag"}
+                <Text
+                  color={it.source ? ss.color : undefined}
+                  dimColor={!it.source || !here}
+                  bold={here}
+                >{it.source ? ss.tag : "mag"}
                 </Text>
               </Box>
             </Box>
@@ -241,14 +252,25 @@ export function Downloads() {
               </Text>
             </Box>
             <Box width={10} flexShrink={0} marginLeft={1} justifyContent="flex-end">
-              <Text dimColor>{h.sizeBytes > 0 ? formatBytes(h.sizeBytes) : "-"}</Text>
+              <Text
+                dimColor={!here}
+                bold={here}
+              >{h.sizeBytes > 0 ? formatBytes(h.sizeBytes) : "-"}
+              </Text>
             </Box>
             <Box width={12} flexShrink={0} marginLeft={1} justifyContent="flex-end">
-              <Text dimColor>{when || "-"}</Text>
+              <Text
+                dimColor={!here}
+                bold={here}
+              >{when || "-"}
+              </Text>
             </Box>
             <Box width={4} flexShrink={0} marginLeft={1} justifyContent="flex-end">
-              <Text color={h.source ? ss.color : undefined} dimColor={!h.source || !here}>
-                {h.source ? ss.tag : "mag"}
+              <Text
+                color={h.source ? ss.color : undefined}
+                dimColor={!h.source || !here}
+                bold={here}
+              >{h.source ? ss.tag : "mag"}
               </Text>
             </Box>
           </Box>

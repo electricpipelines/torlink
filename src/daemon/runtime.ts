@@ -14,6 +14,12 @@ import { reconcileQueue } from "../download/reconcile";
 import { CopyQueue } from "../copy/queue";
 import { loadCopies } from "../copy/persist";
 import type { CopyJob } from "../copy/types";
+import {
+  BOOT_SETTLE_MS,
+  armBootMarker,
+  disarmBootMarker,
+  wasBootInterrupted,
+} from "../download/bootguard";
 import { parseInput } from "../sources/magnet";
 import { magnetFromTorrentFile } from "../sources/torrentFile";
 
@@ -21,6 +27,9 @@ export interface Runtime {
   queue: DownloadQueue;
   copy: CopyQueue;
   downloadDir: string;
+  // True when the previous run died mid-restore and this boot came up in safe
+  // mode: everything paused, no engines started (see download/bootguard.ts).
+  recovered?: boolean;
 }
 
 // Build a queue and restore persisted state, matching the TUI's boot order
@@ -30,9 +39,9 @@ export interface Runtime {
 // `seed: true`, and finished downloads rsync-copied to the completed folder.
 // `downloadDir` falls back to the saved config's dir when the caller doesn't
 // override it.
-export async function startRuntime(overrideDir?: string): Promise<Runtime> {
+export async function startRuntime(overrideDir?: string, options: { playlist?: boolean } = {}): Promise<Runtime> {
   const cfg = await loadConfig();
-  const queue = new DownloadQueue();
+  const queue = new DownloadQueue({ playlist: options.playlist });
   const copy = new CopyQueue();
   queue.setTrackers(cfg.trackers);
   queue.setSeedEnabled(cfg.seed);
@@ -60,11 +69,19 @@ export async function startRuntime(overrideDir?: string): Promise<Runtime> {
     });
   });
   copy.restore(await loadCopies());
-  queue.restore(reconcileQueue(await loadQueue()));
+  // Crash-boot breaker, mirroring the TUI: a marker left by the previous run
+  // means it died mid-restore, so restore paused with the engine cold.
+  const safe = wasBootInterrupted();
+  armBootMarker();
+  queue.restore(reconcileQueue(await loadQueue()), { safe });
   queue.restoreHistory(await loadHistory());
-  queue.restoreSeeds(await loadSeeds());
+  queue.restoreSeeds(await loadSeeds(), { safe });
+  setTimeout(disarmBootMarker, BOOT_SETTLE_MS).unref();
+  if (safe) {
+    console.error("[torlnk] recovered from a crashed start: restored downloads are paused");
+  }
   const downloadDir = overrideDir && overrideDir.trim() ? overrideDir.trim() : cfg.downloadDir;
-  return { queue, copy, downloadDir };
+  return { queue, copy, downloadDir, recovered: safe };
 }
 
 export type AddOutcome = "added" | "duplicate" | "invalid";
@@ -78,6 +95,9 @@ export interface AddInputOptions {
   // the watch folder opts in; a network caller (the HTTP add API) must never
   // be able to point the daemon at the local filesystem.
   allowTorrentPath?: boolean;
+  // Per-torrent seed limit (ms after completion; 0 = never stop). Unset
+  // inherits the daemon-wide --seed-time.
+  seedTimeMs?: number;
 }
 
 export async function addInput(
@@ -97,7 +117,12 @@ export async function addInput(
   if (runtime.queue.has(parsed.infoHash)) return "duplicate";
   await fs.mkdir(runtime.downloadDir, { recursive: true }).catch(() => {});
   runtime.queue.add(
-    { id: parsed.infoHash, name: parsed.name, magnet: parsed.magnet },
+    {
+      id: parsed.infoHash,
+      name: parsed.name,
+      magnet: parsed.magnet,
+      ...(options.seedTimeMs !== undefined ? { seedTimeMs: options.seedTimeMs } : {}),
+    },
     runtime.downloadDir,
   );
   return "added";

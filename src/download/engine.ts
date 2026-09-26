@@ -37,7 +37,7 @@ export interface AddHandlers {
   onError?: (message: string) => void;
 }
 
-function message(e: unknown): string {
+export function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
@@ -86,7 +86,23 @@ export class TorrentEngine {
       // the app the moment a download starts. NAT-PMP can never succeed
       // on macOS because the port is permanently taken, so disable it
       // and let UPnP handle NAT traversal instead.
-      const opts = process.platform === "darwin" ? { natPmp: false } : {};
+      //
+      // TORLINK_NO_UTP turns uTP off. It stays on by default, the way every
+      // major client ships it, but webtorrent can exhaust the socket pool with
+      // it: `utp-native` multiplexes perfectly well (UTP.prototype.connect
+      // reuses an existing binding) and webtorrent already holds a bound uTP
+      // socket on the TCP port, yet lib/torrent.js dials through the
+      // module-level `UTP.connect`, which allocates a fresh UDP socket per
+      // outgoing peer. Sockets then scale with peer count until the ephemeral
+      // port pool or buffer space runs out (WSAENOBUFS on Windows, EMFILE
+      // against the fd limit elsewhere), and a failed bind is re-emitted on an
+      // emitter nothing listens to, so it arrives as an uncaughtException and
+      // kills the process. The opt-out is a workaround until that dial path is
+      // fixed upstream.
+      const opts = {
+        ...(process.env.TORLINK_NO_UTP ? { utp: false } : {}),
+        ...(process.platform === "darwin" ? { natPmp: false } : {}),
+      };
       this.client = new WebTorrent(opts);
       this.client.on("error", () => {});
     }
@@ -154,32 +170,53 @@ export class TorrentEngine {
     return this.client?.torrentPort ?? null;
   }
 
+  // A torrent's file paths relative to its download dir, top-level folder
+  // included; empty before metadata arrives or once the torrent is gone.
+  filePaths(id: string): string[] {
+    return (this.torrents.get(id)?.files ?? []).map((file) => file.path);
+  }
+
   stats(id: string): TorrentProgress | null {
     const t = this.torrents.get(id);
     if (!t) return null;
 
     let progress = 0;
     let downloaded = 0;
+    let total = 0;
+    let speed = 0;
+    let uploadSpeed = 0;
+    let uploaded = 0;
+    let peers = 0;
     let timeRemaining = Infinity;
+    let name = "";
 
     try {
-      progress = t.progress;
-      downloaded = t.downloaded;
-      timeRemaining = t.timeRemaining;
-    } catch (err) {
-      // Ignore webtorrent getter errors that occur before metadata is fully parsed
+      progress = t.progress || 0;
+      downloaded = t.downloaded || 0;
+      total = t.length || 0;
+      speed = t.downloadSpeed || 0;
+      uploadSpeed = t.uploadSpeed || 0;
+      uploaded = t.uploaded || 0;
+      peers = t.numPeers || 0;
+      timeRemaining = typeof t.timeRemaining === "number" && !isNaN(t.timeRemaining) ? t.timeRemaining : Infinity;
+      name = t.name || "";
+    } catch {
+      // Every stat is read inside this try on purpose: webtorrent getters can
+      // throw before metadata parses and on a torrent in an error state, and
+      // stats() runs from the poll interval, where an escaping throw is an
+      // uncaught exception. Partial numbers beat a dead poller.
     }
 
     return {
       progress,
       downloaded,
-      total: t.length || 0,
-      speed: t.downloadSpeed || 0,
-      uploadSpeed: t.uploadSpeed || 0,
-      uploaded: t.uploaded || 0,
-      peers: t.numPeers || 0,
+      total,
+      speed,
+      uploadSpeed,
+      uploaded,
+      peers,
       timeRemaining,
-      name: t.name || '',
+      name,
     };
   }
 

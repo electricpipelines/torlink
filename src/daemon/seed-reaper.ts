@@ -6,17 +6,24 @@
 //
 // The clock is the download's completion time (history.completedAt), not when
 // this process started, so a restart doesn't reset every torrent's timer.
+//
+// A torrent can carry its own limit (history.seedTimeMs, set over the headless
+// API): that wins over the daemon-wide value, and 0 there means "never stop
+// this one". With neither set the seed is left alone, so the reaper is safe to
+// run even when the daemon has no --seed-time.
 
-import { rm } from "node:fs/promises";
-import path from "node:path";
 import type { DownloadQueue } from "../download/queue";
+import { deleteSeedData } from "../download/delete-data";
+
+// Re-exported for backwards compatibility (the reaper's original home for it).
+export { deleteSeedData } from "../download/delete-data";
 
 const DEFAULT_CHECK_MS = 30_000;
 
 // The slice of DownloadQueue the reaper needs — keeps it trivially testable.
 export interface ReapableQueue {
   getSeeds(): { id: string; name: string; dir: string; status: string }[];
-  getHistory(): { id: string; completedAt: number }[];
+  getHistory(): { id: string; completedAt: number; seedTimeMs?: number }[];
   stopSeeding(id: string): void;
 }
 
@@ -26,27 +33,27 @@ export interface DueSeed {
   dir: string;
 }
 
-// The actively-seeding torrents whose completion is older than the limit.
+// The effective limit for one torrent: its own if it has one, else the
+// daemon-wide value. 0 / undefined means no limit.
+export function seedLimitFor(own: number | undefined, daemonWide: number): number {
+  return own ?? daemonWide;
+}
+
+// The actively-seeding torrents whose completion is older than their limit.
+// `seedTimeMs` is the daemon-wide default (0 = none); a torrent's own
+// history.seedTimeMs overrides it.
 export function dueSeeds(queue: ReapableQueue, seedTimeMs: number, now: number): DueSeed[] {
-  const completedAt = new Map(queue.getHistory().map((h) => [h.id, h.completedAt]));
+  const history = new Map(queue.getHistory().map((h) => [h.id, h]));
   const out: DueSeed[] = [];
   for (const s of queue.getSeeds()) {
     if (s.status !== "seeding") continue;
-    const since = completedAt.get(s.id) ?? now; // unknown completion → treat as just finished
-    if (now - since >= seedTimeMs) out.push({ id: s.id, name: s.name, dir: s.dir });
+    const h = history.get(s.id);
+    const limit = seedLimitFor(h?.seedTimeMs, seedTimeMs);
+    if (!(limit > 0)) continue;
+    const since = h?.completedAt ?? now; // unknown completion → treat as just finished
+    if (now - since >= limit) out.push({ id: s.id, name: s.name, dir: s.dir });
   }
   return out;
-}
-
-// Best-effort delete of a torrent's on-disk data: only the torrent's own entry
-// directly under its download dir (a file, or the folder named after it). Never
-// walks outside that dir, never throws.
-export async function deleteSeedData(dir: string, name: string): Promise<string | null> {
-  const base = path.basename(name.trim());
-  if (!base || base === "." || base === "..") return null;
-  const target = path.join(dir, base);
-  await rm(target, { recursive: true, force: true }).catch(() => {});
-  return target;
 }
 
 export interface SeedReaperOptions {

@@ -17,8 +17,16 @@ import { Seasons } from "./components/Seasons";
 import { Scheduler } from "../scheduler/scheduler";
 import { loadSchedules } from "../scheduler/persist";
 import type { Schedule } from "../scheduler/types";
+import {
+  BOOT_SETTLE_MS,
+  armBootMarker,
+  disarmBootMarker,
+  wasBootInterrupted,
+} from "../download/bootguard";
+import { logCrash } from "../util/crashlog";
 import { parseInput } from "../sources/magnet";
 import { magnetFromTorrentFile } from "../sources/torrentFile";
+import { resolveTorrentPath } from "../sources/torrentPath";
 import { readClipboard, writeClipboard } from "../util/clipboard";
 import { openFolder } from "../util/openFolder";
 import { cleanText, formatBytes, truncate } from "../util/format";
@@ -29,6 +37,7 @@ import {
   type Category,
   type DownloadFocus,
   type Region,
+  type ResultFocus,
   type Section,
   type SeedFocus,
   type Store,
@@ -54,6 +63,8 @@ import { TrackersPrompt } from "./components/TrackersPrompt";
 import { footerHints } from "./keymap";
 import { COLOR, ICON } from "./theme";
 import { useMouseWheel } from "./hooks/useMouseWheel";
+import { VERSION } from "../version";
+import { fetchLatestVersion, isNewer } from "../update/version";
 import type { SourceId } from "../sources/types";
 
 // Point the copy pipeline at the completed folder, and route finished
@@ -78,8 +89,9 @@ function wireCopyPipeline(q: DownloadQueue, cq: CopyQueue, completedDir: string)
 export function App({
   initialMagnet,
   initialTorrent,
+  playlist,
   onQuit,
-}: { initialMagnet?: string; initialTorrent?: string; onQuit?: () => void } = {}) {
+}: { initialMagnet?: string; initialTorrent?: string; playlist?: boolean; onQuit?: () => void } = {}) {
   useMouseWheel();
   const { exit } = useApp();
   const { isRawModeSupported } = useStdin();
@@ -125,6 +137,7 @@ export function App({
   const [captureMode, setCaptureMode] = useState<CaptureMode>("none");
   const [downloadFocus, setDownloadFocus] = useState<DownloadFocus | null>(null);
   const [seedFocus, setSeedFocus] = useState<SeedFocus | null>(null);
+  const [resultFocus, setResultFocus] = useState<ResultFocus | null>(null);
   const [showHelp, setShowHelp] = useState(false);
   const [editingFolder, setEditingFolder] = useState(false);
   const [editingCompleted, setEditingCompleted] = useState(false);
@@ -151,6 +164,8 @@ export function App({
   const [searchFocus, setSearchFocus] = useState(false);
   // Which search category `1` / `/` returns to after visiting a library tab.
   const lastCategory = useRef<Category>("all");
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [recovered, setRecovered] = useState(false);
   const booting = useRef(false);
 
   const setNotice = useCallback((s: string | null) => {
@@ -172,7 +187,7 @@ export function App({
     let cleanupBootstrap: (() => void) | undefined;
     void (async () => {
       const cfg = await loadConfig();
-      const q = new DownloadQueue();
+      const q = new DownloadQueue({ playlist });
       const cq = new CopyQueue();
       const followers = createSeasonFollower(q, cq, () => downloadDirRef.current, cfg.seasonWaitHours);
       // Everything must be wired before restore(): restored downloads spin up
@@ -191,10 +206,25 @@ export function App({
           dir: job.dest,
         });
       });
-      cq.restore(await loadCopies());
-      q.restore(reconcileQueue(await loadQueue()));
-      q.restoreHistory(await loadHistory());
-      q.restoreSeeds(await loadSeeds());
+      // Crash-boot breaker: a marker left behind by the previous boot means it
+      // died mid-restore, so this one restores everything paused with the
+      // engine cold (safe mode) instead of walking into the same explosion.
+      const safeBoot = wasBootInterrupted();
+      armBootMarker();
+      // One fail-safe around the whole restore, holding a single invariant: the
+      // app always reaches a usable screen. Nothing below throws today (every
+      // loader falls back to empty state and the engine calls are guarded), but
+      // a future one that did would otherwise strand the boot on the loading
+      // spinner, which is the worst failure this app has.
+      try {
+        cq.restore(await loadCopies());
+        q.restore(reconcileQueue(await loadQueue()), { safe: safeBoot });
+        q.restoreHistory(await loadHistory());
+        q.restoreSeeds(await loadSeeds(), { safe: safeBoot });
+      } catch (e) {
+        logCrash("boot-restore", e);
+      }
+      setTimeout(disarmBootMarker, BOOT_SETTLE_MS).unref();
       downloadDirRef.current = cfg.downloadDir;
       const sch = new Scheduler({
         queue: q,
@@ -216,10 +246,14 @@ export function App({
       setCopy(cq);
       setScheduler(sch);
       setSeasons(followers);
+      if (safeBoot) {
+        setRecovered(true);
+        setNotice("Recovered from a crashed start · downloads paused");
+      }
       const launch = initialMagnet
         ? parseInput(initialMagnet)
         : initialTorrent
-          ? await magnetFromTorrentFile(initialTorrent)
+          ? await magnetFromTorrentFile(resolveTorrentPath(initialTorrent) ?? initialTorrent)
           : null;
       if (launch) {
         await fs.mkdir(cfg.downloadDir, { recursive: true }).catch(() => {});
@@ -238,7 +272,21 @@ export function App({
     return () => {
       alive = false;
     };
-  }, [initialMagnet, initialTorrent]);
+  }, [initialMagnet, initialTorrent, playlist]);
+
+  // Best-effort, once per launch, off the hot path: if a newer release exists,
+  // surface a quiet banner. Any failure (offline, opt-out) just leaves it hidden.
+  useEffect(() => {
+    if (process.env.TORLINK_NO_UPDATE_CHECK) return;
+    let alive = true;
+    void (async () => {
+      const latest = await fetchLatestVersion();
+      if (alive && latest && isNewer(VERSION, latest)) setUpdateVersion(latest);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!queue) return;
@@ -533,6 +581,41 @@ export function App({
     [queue],
   );
 
+  const fetchAndExportTorrent = useCallback(
+    (input: { id: string; name: string; magnet: string }) => {
+      if (!queue || !config) return;
+      setNotice("Fetching torrent metadata…");
+      void (async () => {
+        const file = await queue.fetchAndExportTorrent(input, config.downloadDir);
+        if (file) {
+          setNotice(`Exported torrent file: ${truncate(file, 48)}`);
+          return;
+        }
+        setNotice(`Couldn't export torrent file for ${truncate(cleanText(input.name), 32)}.`);
+      })();
+    },
+    [queue, config],
+  );
+
+  // A .torrent dragged onto the terminal lands in the search field as a path.
+  // Read it, hand the queue the magnet built from its metadata, and say so when
+  // it can't be read rather than quietly searching for the path text.
+  const startFromTorrentFile = useCallback(
+    (file: string) => {
+      setNotice(`Reading torrent file: ${truncate(file, 48)}`);
+      void (async () => {
+        const parsed = await magnetFromTorrentFile(file);
+        if (!parsed) {
+          setNotice(`Couldn't read a torrent from ${truncate(file, 48)}.`);
+          return;
+        }
+        startDownload({ id: parsed.infoHash, name: parsed.name, magnet: parsed.magnet });
+      })();
+      setView("browser");
+    },
+    [startDownload],
+  );
+
   const submitQuery = useCallback(
     (raw: string) => {
       const q = raw.trim();
@@ -547,13 +630,18 @@ export function App({
           setView("browser");
           return;
         }
+        const file = resolveTorrentPath(q);
+        if (file) {
+          startFromTorrentFile(file);
+          return;
+        }
       }
       setQuery(q);
       setView("browser");
       if (section === "downloads") setSection("all");
       setRegion("content");
     },
-    [section, startDownload],
+    [section, startDownload, startFromTorrentFile],
   );
 
   const pasteFromClipboard = useCallback(async () => {
@@ -569,8 +657,15 @@ export function App({
       setView("browser");
       return;
     }
+    // Copying a file in a file manager puts its path on the clipboard, so paste
+    // takes one too — same handling as a drag onto the search field.
+    const file = resolveTorrentPath(text);
+    if (file) {
+      startFromTorrentFile(file);
+      return;
+    }
     setNotice("No magnet link on the clipboard.");
-  }, [startDownload]);
+  }, [startDownload, startFromTorrentFile]);
 
   useEffect(() => {
     if (!notice) return;
@@ -621,12 +716,15 @@ export function App({
       setDownloadFocus,
       seedFocus,
       setSeedFocus,
+      resultFocus,
+      setResultFocus,
       startDownload,
       requestDownloadTo,
       copyMagnet,
       requestSchedule,
       openDownloadFolder,
       exportTorrent,
+      fetchAndExportTorrent,
       notice: notice?.text ?? null,
       setNotice,
       searchFocus,
@@ -659,12 +757,14 @@ export function App({
     captureMode,
     downloadFocus,
     seedFocus,
+    resultFocus,
     startDownload,
     requestDownloadTo,
     copyMagnet,
     requestSchedule,
     openDownloadFolder,
     exportTorrent,
+    fetchAndExportTorrent,
     notice,
     setNotice,
     searchFocus,
@@ -791,7 +891,7 @@ export function App({
     return (
       <StoreContext.Provider value={store}>
         <TabTitle />
-        <Splash />
+        <Splash updateVersion={updateVersion} recovered={recovered} />
       </StoreContext.Provider>
     );
   }
@@ -929,7 +1029,7 @@ export function App({
 
         {showFooter ? (
           <Box display={promptShown ? "none" : "flex"}>
-            <Footer hints={footerHints(region, section, downloadFocus, seedFocus)} />
+            <Footer hints={footerHints(region, section, downloadFocus, seedFocus, resultFocus)} />
           </Box>
         ) : null}
       </Box>
