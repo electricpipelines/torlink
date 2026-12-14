@@ -140,3 +140,47 @@ describe.runIf(rsyncError === null)("CopyQueue live transfer (usable rsync prese
     await fs.rm(dest, { recursive: true, force: true });
   }, 30_000);
 });
+
+describe("CopyQueue stall watchdog", () => {
+  it("fails a transfer that stops moving bytes and frees the queue", async () => {
+    // A stand-in rsync that passes the version gate, reports some progress,
+    // then hangs the way a write to a dead share does.
+    const bin = await fs.mkdtemp(path.join(os.tmpdir(), "torlink-fake-rsync-"));
+    await fs.writeFile(
+      path.join(bin, "rsync"),
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "--version" ]; then echo "rsync  version 3.4.1  protocol version 32"; exit 0; fi',
+        'printf "  1,000  42%%  1.00MB/s    0:00:01\\r"',
+        "exec sleep 60",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const src = await fs.mkdtemp(path.join(os.tmpdir(), "torlink-stall-src-"));
+    const dest = await fs.mkdtemp(path.join(os.tmpdir(), "torlink-stall-dest-"));
+    const file = path.join(src, "video.bin");
+    await fs.writeFile(file, Buffer.alloc(1024, 7));
+
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
+    try {
+      const q = new CopyQueue();
+      q.setDest(dest);
+      q.setStallSeconds(1);
+      const failed = new Promise<CopyJob>((resolve) => q.once("failed", resolve));
+      q.enqueue({ id: "5".repeat(40), name: "video", magnet: "m", sizeBytes: 1024, roots: [file] });
+      const result = await failed;
+
+      expect(result.error).toContain("no data moved for 1s at 42%");
+      // The source stays put for the retry.
+      await expect(fs.stat(file)).resolves.toBeTruthy();
+      q.suspend();
+    } finally {
+      process.env.PATH = savedPath;
+      await fs.rm(bin, { recursive: true, force: true });
+      await fs.rm(src, { recursive: true, force: true });
+      await fs.rm(dest, { recursive: true, force: true });
+    }
+  }, 20_000);
+});

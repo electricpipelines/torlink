@@ -46,6 +46,7 @@ export async function startRuntime(overrideDir?: string, options: { playlist?: b
   queue.setTrackers(cfg.trackers);
   queue.setSeedEnabled(cfg.seed);
   copy.setDest(cfg.completedDir);
+  copy.setStallSeconds(cfg.copyStallSeconds);
   if (cfg.completedDir) {
     queue.setCopyHandoff((it, roots) =>
       copy.enqueue({

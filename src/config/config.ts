@@ -1,6 +1,11 @@
 import { promises as fs } from "node:fs";
 import { configFile, defaultDownloadDir } from "./paths";
 import { serializeWrites, writeJsonAtomic } from "../util/atomic";
+import {
+  DEFAULT_COPY_STALL_SECONDS,
+  COPY_STALL_SECONDS_MIN,
+  COPY_STALL_SECONDS_MAX,
+} from "../copy/rsync";
 
 export interface Config {
   downloadDir: string;
@@ -18,6 +23,9 @@ export interface Config {
   // was uploaded before picking one, so seeders have time to settle on the
   // best release. 0 picks as soon as a matching release appears.
   seasonWaitHours: number;
+  // A copy to completedDir that moves no bytes for this many seconds is
+  // stopped and marked failed, so a hung share is reported instead of waited on.
+  copyStallSeconds: number;
 }
 
 export const DEFAULT_SEASON_WAIT_HOURS = 6;
@@ -31,6 +39,21 @@ function parseSeasonWaitHours(value: unknown): number {
   return value;
 }
 
+function parseCopyStallSeconds(value: unknown): number {
+  if (value === undefined) return DEFAULT_COPY_STALL_SECONDS;
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < COPY_STALL_SECONDS_MIN ||
+    value > COPY_STALL_SECONDS_MAX
+  )
+    throw new Error(
+      `${configFile}: "copyStallSeconds" must be a whole number of seconds from ` +
+        `${COPY_STALL_SECONDS_MIN} to ${COPY_STALL_SECONDS_MAX}.`,
+    );
+  return value;
+}
+
 export const defaultCompletedDir = "/Volumes/video/plex/";
 
 export const defaultConfig: Config = {
@@ -39,6 +62,7 @@ export const defaultConfig: Config = {
   completedDir: defaultCompletedDir,
   seed: false,
   seasonWaitHours: DEFAULT_SEASON_WAIT_HOURS,
+  copyStallSeconds: DEFAULT_COPY_STALL_SECONDS,
 };
 
 export async function loadConfig(): Promise<Config> {
@@ -49,7 +73,7 @@ export async function loadConfig(): Promise<Config> {
     return { ...defaultConfig, trackers: [] };
   }
   let parsed: Partial<Config>;
-  let cfg: Omit<Config, "seasonWaitHours">;
+  let cfg: Omit<Config, "seasonWaitHours" | "copyStallSeconds">;
   try {
     parsed = JSON.parse(raw) as Partial<Config>;
     cfg = {
@@ -69,7 +93,11 @@ export async function loadConfig(): Promise<Config> {
   } catch {
     return { ...defaultConfig, trackers: [] };
   }
-  return { ...cfg, seasonWaitHours: parseSeasonWaitHours(parsed.seasonWaitHours) };
+  return {
+    ...cfg,
+    seasonWaitHours: parseSeasonWaitHours(parsed.seasonWaitHours),
+    copyStallSeconds: parseCopyStallSeconds(parsed.copyStallSeconds),
+  };
 }
 
 const write = serializeWrites();

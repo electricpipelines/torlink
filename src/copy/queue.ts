@@ -2,7 +2,8 @@ import { EventEmitter } from "node:events";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { checkRsync, parseProgress } from "./rsync";
+import { checkRsync, parseProgress, DEFAULT_COPY_STALL_SECONDS } from "./rsync";
+import { probeDest, DEST_PROBE_TIMEOUT_MS } from "./probe";
 import { saveCopies, saveCopiesSync } from "./persist";
 import type { CopyJob } from "./types";
 import type { SourceId } from "../sources/types";
@@ -23,6 +24,9 @@ function message(e: unknown): string {
 // How much stderr to keep for a failure message.
 const STDERR_TAIL = 400;
 
+// How often a running transfer is checked for a stall.
+const STALL_CHECK_MS = 5_000;
+
 /**
  * Serial rsync pipeline: finished downloads are copied into the completed
  * folder with `rsync -a --partial --info=progress2`, and the source files are
@@ -35,6 +39,11 @@ const STDERR_TAIL = 400;
  * destination is stat-ed, never created — auto-creating /Volumes/... while the
  * volume is unmounted would "successfully" copy to the boot disk and then
  * delete the source.
+ *
+ * Fail-fast on a dead share: the destination has to answer a directory check
+ * within DEST_PROBE_TIMEOUT_MS before a job starts, and a transfer whose byte
+ * count stops moving for `stallSeconds` is killed and failed with that reason
+ * instead of sitting on "copying" until the OS gives up on the mount.
  */
 export class CopyQueue extends EventEmitter {
   private jobs = new Map<string, CopyJob>();
@@ -43,9 +52,15 @@ export class CopyQueue extends EventEmitter {
   private runningId: string | null = null;
   // One PATH probe per process; every job shares the verdict.
   private rsyncProbe: Promise<string | null> | null = null;
+  private stallSeconds = DEFAULT_COPY_STALL_SECONDS;
 
   setDest(dir: string): void {
     this.dest = dir;
+  }
+
+  // Seconds a transfer may go without moving a byte before it is failed.
+  setStallSeconds(seconds: number): void {
+    this.stallSeconds = seconds;
   }
 
   getJobs(): CopyJob[] {
@@ -170,14 +185,18 @@ export class CopyQueue extends EventEmitter {
 
     // The destination must already exist. Creating it here would fabricate
     // /Volumes/... on the boot disk whenever the media volume isn't mounted.
-    try {
-      const st = await fs.stat(job.dest);
-      if (!st.isDirectory()) {
-        fail(`destination is not a directory: ${job.dest}`);
-        return;
-      }
-    } catch {
-      fail(`destination missing (volume not mounted?): ${job.dest}`);
+    // The check must not be able to hang either: a mounted-but-dead share
+    // answers nothing, so it gets a deadline (see probeDest).
+    const probe = await probeDest(job.dest);
+    if (probe === "timeout") {
+      fail(
+        `destination did not answer within ${DEST_PROBE_TIMEOUT_MS / 1000}s ` +
+          `(share hung or network down?): ${job.dest}`,
+      );
+      return;
+    }
+    if (probe === "missing") {
+      fail(`destination missing or not a directory (volume not mounted?): ${job.dest}`);
       return;
     }
 
@@ -187,21 +206,57 @@ export class CopyQueue extends EventEmitter {
     void this.persist();
 
     const dest = job.dest.endsWith(path.sep) ? job.dest : job.dest + path.sep;
+    const stallSeconds = this.stallSeconds;
     const exitCode = await new Promise<number | null>((resolve) => {
       let stderrTail = "";
       let child: ChildProcessWithoutNullStreams;
       try {
-        child = spawn("rsync", ["-a", "--partial", "--info=progress2", ...job.roots, dest]);
+        child = spawn("rsync", [
+          "-a",
+          "--partial",
+          "--info=progress2",
+          `--timeout=${stallSeconds}`,
+          ...job.roots,
+          dest,
+        ]);
       } catch (e) {
         fail(`rsync failed to start: ${message(e)}`);
         resolve(null);
         return;
       }
       this.child = child;
+
+      // Stall watchdog. rsync's own --timeout does not fire while its receiver
+      // is blocked writing to a dead mount, so the byte count is watched here.
+      // The job is failed and the queue released right away rather than on
+      // rsync's exit: a process stuck in a kernel write can outlive the kill.
+      let lastBytes = -1;
+      let lastMoved = Date.now();
+      let stalled = false;
+      const watchdog = setInterval(() => {
+        if (Date.now() - lastMoved < stallSeconds * 1000) return;
+        stalled = true;
+        clearInterval(watchdog);
+        if (this.child === child) this.child = null;
+        fail(
+          `no data moved for ${stallSeconds}s at ${job.progress}% ` +
+            `(share hung or network too slow?) — press r to resume`,
+        );
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+        resolve(null);
+      }, STALL_CHECK_MS);
+      watchdog.unref();
+
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", (chunk: string) => {
         const p = parseProgress(chunk);
         if (!p) return;
+        if (p.copiedBytes !== lastBytes) {
+          lastBytes = p.copiedBytes;
+          lastMoved = Date.now();
+        }
         job.copiedBytes = p.copiedBytes;
         job.progress = p.progress;
         job.speed = p.speed;
@@ -212,12 +267,17 @@ export class CopyQueue extends EventEmitter {
         stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL);
       });
       child.on("error", (e) => {
-        this.child = null;
+        clearInterval(watchdog);
+        if (this.child === child) this.child = null;
         fail(`rsync failed to start: ${message(e)}`);
         resolve(null);
       });
       child.on("close", (code) => {
-        this.child = null;
+        clearInterval(watchdog);
+        if (this.child === child) this.child = null;
+        // A stalled run was already failed and released; by the time its
+        // process finally exits the job may be copying again under a retry.
+        if (stalled) return;
         if (code !== 0 && this.jobs.get(job.id)?.status === "copying") {
           const detail = stderrTail.trim();
           fail(`rsync exited ${code ?? "by signal"}${detail ? `: ${detail}` : ""}`);

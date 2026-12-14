@@ -7,6 +7,13 @@ import { execFile } from "node:child_process";
 // No fallback: an unusable rsync fails every job with this message.
 export const RSYNC_MIN = { major: 3, minor: 1 };
 
+// A transfer that moves no bytes for this long is failed (config.json
+// "copyStallSeconds"). Long enough to ride out a Wi-Fi roam or a slow flush
+// of buffered writes, short enough that a dead share is reported in minutes.
+export const DEFAULT_COPY_STALL_SECONDS = 120;
+export const COPY_STALL_SECONDS_MIN = 15;
+export const COPY_STALL_SECONDS_MAX = 3600;
+
 export const RSYNC_INSTALL_HINT =
   "needs rsync ≥ 3.1 with --info=progress2 (macOS ships openrsync) — brew install rsync";
 

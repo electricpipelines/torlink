@@ -195,6 +195,7 @@ export function App({
       // where finished files go.
       q.setTrackers(cfg.trackers);
       q.setSeedEnabled(cfg.seed);
+      cq.setStallSeconds(cfg.copyStallSeconds);
       wireCopyPipeline(q, cq, cfg.completedDir);
       cq.on("done", (job: CopyJob) => {
         q.recordCompleted({
