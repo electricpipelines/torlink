@@ -184,3 +184,87 @@ describe("CopyQueue stall watchdog", () => {
     }
   }, 20_000);
 });
+
+// A stand-in rsync whose plain run reports the EAGAIN close failure. Its
+// verify run (--checksum) exits with `verifyExit`. Each run appends its
+// arguments to calls.log.
+async function fakeCloseFailingRsync(verifyExit: number): Promise<string> {
+  const bin = await fs.mkdtemp(path.join(os.tmpdir(), "torlink-fake-rsync-"));
+  const closeError =
+    'rsync: [receiver] close failed on "/dest/.video.bin.AbCdEf": Resource temporarily unavailable (35)';
+  await fs.writeFile(
+    path.join(bin, "rsync"),
+    [
+      "#!/bin/sh",
+      'if [ "$1" = "--version" ]; then echo "rsync  version 3.4.1  protocol version 32"; exit 0; fi',
+      `echo "$*" >> "${bin}/calls.log"`,
+      'case " $* " in',
+      `  *" --checksum "*) [ ${verifyExit} -eq 0 ] || echo '${closeError}' >&2; exit ${verifyExit} ;;`,
+      "esac",
+      `echo '${closeError}' >&2`,
+      "exit 11",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  return bin;
+}
+
+describe("CopyQueue false close failure", () => {
+  async function runWith(verifyExit: number, over: Partial<CopyJob> = {}) {
+    const bin = await fakeCloseFailingRsync(verifyExit);
+    const src = await fs.mkdtemp(path.join(os.tmpdir(), "torlink-close-src-"));
+    const dest = await fs.mkdtemp(path.join(os.tmpdir(), "torlink-close-dest-"));
+    const file = path.join(src, "video.bin");
+    await fs.writeFile(file, Buffer.alloc(1024, 7));
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
+    try {
+      const q = new CopyQueue();
+      q.setDest(dest);
+      const settled = new Promise<CopyJob>((resolve) => {
+        q.once("failed", resolve);
+        q.once("done", resolve);
+      });
+      const id = "6".repeat(40);
+      if (over.verify) q.restore([job({ id, status: "queued", roots: [file], dest, ...over })]);
+      else q.enqueue({ id, name: "video", magnet: "m", sizeBytes: 1024, roots: [file] });
+      const result = await settled;
+      const calls = (await fs.readFile(path.join(bin, "calls.log"), "utf8")).trim().split("\n");
+      const sourceExists = await fs.stat(file).then(() => true, () => false);
+      q.suspend();
+      return { result, calls, sourceExists };
+    } finally {
+      process.env.PATH = savedPath;
+      await fs.rm(bin, { recursive: true, force: true });
+      await fs.rm(src, { recursive: true, force: true });
+      await fs.rm(dest, { recursive: true, force: true });
+    }
+  }
+
+  it("verifies by checksum and finishes the job when the verify pass is clean", async () => {
+    const { result, calls, sourceExists } = await runWith(0);
+    expect(result.status).toBe("done");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).not.toContain("--checksum");
+    expect(calls[1]).toContain("--checksum");
+    expect(sourceExists).toBe(false);
+  });
+
+  it("fails with rsync's error when the verify pass fails too, and keeps the source", async () => {
+    const { result, calls, sourceExists } = await runWith(11);
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("rsync exited 11");
+    expect(result.verify).toBe(true);
+    // One verify pass, not a loop.
+    expect(calls).toHaveLength(2);
+    expect(sourceExists).toBe(true);
+  });
+
+  it("a retry of a job that failed on close goes straight to the verify pass", async () => {
+    const { result, calls } = await runWith(0, { verify: true });
+    expect(result.status).toBe("done");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("--checksum");
+  });
+});

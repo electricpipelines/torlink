@@ -9,7 +9,7 @@ const write = serializeWrites();
 // Live-only numbers (speed) are zeroed on the way out: a restored job is not
 // transferring until its rsync is respawned.
 function toDisk(jobs: CopyJob[]): CopyJob[] {
-  return jobs.map((j) => ({ ...j, speed: 0 }));
+  return jobs.map((j) => ({ ...j, speed: 0, verifying: false }));
 }
 
 export function saveCopies(jobs: CopyJob[]): Promise<void> {

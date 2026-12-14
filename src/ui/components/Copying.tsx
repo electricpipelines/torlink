@@ -29,6 +29,7 @@ function statusIcon(status: CopyJob["status"]): string {
 function rightStats(j: CopyJob): string {
   if (j.status === "copying") {
     const speed = formatBytesPerSec(j.speed) || "…";
+    if (j.verifying) return j.copiedBytes > 0 ? `verifying  ${j.progress}%  ${speed}` : "verifying…";
     return `${j.progress}%  ${speed}  ${formatBytes(j.copiedBytes)}`;
   }
   if (j.status === "queued") return "queued";

@@ -22,5 +22,11 @@ export interface CopyJob {
   progress: number;
   speed: number;
   error?: string;
+  // The next run should compare file contents (rsync --checksum) instead of
+  // trusting size + time: set when a run failed on close with the data
+  // probably all there, cleared when the job finishes.
+  verify?: boolean;
+  // Live only: the running pass is a verify pass.
+  verifying?: boolean;
   addedAt: number;
 }

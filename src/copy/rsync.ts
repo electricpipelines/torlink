@@ -42,6 +42,13 @@ export function checkRsync(): Promise<string | null> {
   });
 }
 
+// rsync stderr for a close() that failed with EAGAIN. macOS returns this for
+// files on SMB shares whose data did reach the server, so it marks a run
+// worth verifying rather than a run that lost data.
+export function isFalseCloseFailure(stderr: string): boolean {
+  return /close failed on [^\n]*Resource temporarily unavailable/.test(stderr);
+}
+
 export interface RsyncProgress {
   copiedBytes: number;
   // rsync's own whole-transfer percentage (0-100).

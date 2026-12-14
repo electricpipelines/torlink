@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseProgress, rsyncVersionError } from "./rsync";
+import { parseProgress, rsyncVersionError, isFalseCloseFailure } from "./rsync";
 
 describe("rsyncVersionError (the no-fallback gate)", () => {
   it("accepts modern rsync", () => {
@@ -45,5 +45,22 @@ describe("parseProgress (--info=progress2 output)", () => {
   it("returns null for non-progress output (file lists, blank lines)", () => {
     expect(parseProgress("building file list ... done\n")).toBeNull();
     expect(parseProgress("")).toBeNull();
+  });
+});
+
+describe("isFalseCloseFailure", () => {
+  it("recognizes a close that failed with EAGAIN", () => {
+    const stderr =
+      'rsync: [receiver] close failed on "/Volumes/video/plex/Movie/.Movie.mkv.TcCIqw": Resource temporarily unavailable (35)\n' +
+      "rsync error: error in file IO (code 11) at receiver.c(1299) [receiver=3.5.2]\n";
+    expect(isFalseCloseFailure(stderr)).toBe(true);
+  });
+
+  it("does not treat other close or IO failures as verifiable", () => {
+    expect(
+      isFalseCloseFailure('rsync: [receiver] close failed on "/Volumes/video/plex/a.mkv": Device not configured (6)\n'),
+    ).toBe(false);
+    expect(isFalseCloseFailure('rsync: [receiver] write failed on "/x/a.mkv": No space left on device (28)\n')).toBe(false);
+    expect(isFalseCloseFailure("")).toBe(false);
   });
 });
